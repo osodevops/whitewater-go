@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -89,6 +90,14 @@ type FeedWriter[K comparable, V any] struct {
 	session    *WriterSessionClient
 	keyCodec   Codec[K]
 	valueCodec Codec[V]
+	// reopen rebinds a fresh session epoch after a StaleSession;
+	// stable request identities make resubmits dedupe server-side.
+	reopen   func(context.Context) (*WriterSessionClient, error)
+	linger   time.Duration
+	maxBatch int
+	senderMu sync.Mutex
+	sender   *writerSender
+	closed   bool
 }
 
 // SessionEpoch is the session's fencing epoch.
@@ -99,6 +108,8 @@ func (w *FeedWriter[K, V]) UseCompression(enabled bool) *FeedWriter[K, V] {
 	return &FeedWriter[K, V]{
 		session:  w.session.UseCompression(enabled),
 		keyCodec: w.keyCodec, valueCodec: w.valueCodec,
+		reopen: w.reopen,
+		linger: w.linger, maxBatch: w.maxBatch,
 	}
 }
 
@@ -408,6 +419,13 @@ func (f *Feed[K, V]) Writer(ctx context.Context, writerName string) (*FeedWriter
 	return &FeedWriter[K, V]{
 		session:  f.client.writer(writerName, epoch),
 		keyCodec: f.keyCodec, valueCodec: f.valueCodec,
+		reopen: func(ctx context.Context) (*WriterSessionClient, error) {
+			fresh, err := f.openWriterSession(ctx, writerName)
+			if err != nil {
+				return nil, err
+			}
+			return f.client.writer(writerName, fresh), nil
+		},
 	}, nil
 }
 

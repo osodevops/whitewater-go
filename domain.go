@@ -1217,6 +1217,13 @@ func (b *WriterBuilder[K, V]) Open(ctx context.Context) (*FeedWriter[K, V], erro
 	return &FeedWriter[K, V]{
 		session:  b.client.writer(id, epoch),
 		keyCodec: b.feed.keyCodec, valueCodec: b.feed.valueCodec,
+		reopen: func(ctx context.Context) (*WriterSessionClient, error) {
+			fresh, err := b.feed.openWriterSession(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return b.client.writer(id, fresh), nil
+		},
 	}, nil
 }
 

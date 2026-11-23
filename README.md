@@ -228,30 +228,47 @@ DLQ, idempotent outputs, counters — is
 ### Writing
 
 ```go
-// Writer auto-declares the named Writer — Append encodes for you and
-// blocks until the record is majority-committed (at least 2 of 3 Nodes):
+// Writer auto-declares the named Writer — Write is the always-async
+// default: it queues the record and returns a buffered channel that
+// receives one WriteResult once the coalesced batch majority-commits
+// (at least 2 of 3 Nodes):
 writer, _ := orders.Writer(ctx, "ingest")
-appended, _ := writer.Append(ctx, "order-42", Order{ID: "order-42", Total: 99})
-// appended: MessageID, Cursor, Deduplicated, Durability — the ack payload
+result := <-writer.Write(ctx, "order-42", Order{ID: "order-42", Total: 99})
+if result.Err == nil {
+    fmt.Println(result.AppendResult.MessageID) // the ack: id, Cursor, Deduplicated, Durability
+}
 
 // Idempotent events: pin RequestID for caller-driven retries —
 // the same identity replays its committed result instead of writing twice.
-_, _ = writer.AppendEvent(ctx, whitewater.FeedEvent[string, Order]{
+wait := writer.WriteEvent(ctx, whitewater.FeedEvent[string, Order]{
     RequestID:   "a-stable-request-uuid",        // retry-safe identity
     Key:         whitewater.Ptr("order-42"),
     Value:       Order{ID: "order-42", Total: 99},
     Metadata:    whitewater.TextMetadata(map[string]string{"source": "api"}),
 })
+```
 
-// One commit for a group of records:
+A per-writer sender goroutine coalesces queued writes into one
+`append-batch` commit — `Linger(d)` (default 5 ms) and
+`MaxBatchRecords(n)` (default 256) tune the batching, `Pending()`
+reports queued-not-yet-delivered writes, and `Close(ctx)` flushes
+everything queued before returning. Each record keeps its stable
+request id through retries, so a timed-out resubmit deduplicates
+server-side. `Append`/`AppendEvent`/`AppendAll` remain as the manual
+single-call forms:
+
+```go
+// Blocking write — one commit per call, returns the ack directly:
+appended, _ := writer.Append(ctx, "order-42", Order{ID: "order-42", Total: 99})
+
+// One explicit commit for a group of records:
 _, _ = writer.AppendAll(ctx, []whitewater.FeedEvent[string, Order]{e1, e2})
 ```
 
-Every append carries an idempotent `request_id` — retrying a timed-out
-append with the same identity deduplicates; reusing it with different
-contents is refused. Writers are epoch-fenced sessions: a second writer
-claiming `ingest` fences the first, so an ambiguous timeout can never
-double-commit under retry. `UseCompression` opts into LZ4; record
+Writers are epoch-fenced sessions: a second writer claiming `ingest`
+fences the first, and the sender reopens automatically — resubmitted
+records still carry their original request id, so an ambiguous timeout
+can never double-commit. `UseCompression` opts into LZ4; record
 `event_time_ns`/`ingest_time_ns` are signed 64-bit `int64` nanoseconds
 (decimal strings on the wire).
 
@@ -479,7 +496,8 @@ escape hatches for the same wire contract.
 | `Records` `Fetch` `Load(start, sink)` | limit, cursor, `ReaderStart` | Committed history reads |
 | `Writer` `Reader` `Subscribe` `Consumer` | ctx, relative name, options | Bound sessions + loops |
 | **Writing** | | |
-| `FeedWriter.Append(k, v)` `AppendEvent` `AppendAll` | ctx, key, value, `FeedEvent` | Blocking write — `AppendResult` on majority commit |
+| `FeedWriter.Write(k, v)` `WriteEvent` | ctx, key, value, `FeedEvent` | Always-async write — `<-chan WriteResult`, ack on majority commit; sender coalesces into batches (`Linger`, `MaxBatchRecords`, `Pending`, `Close`) |
+| `FeedWriter.Append(k, v)` `AppendEvent` `AppendAll` | ctx, key, value, `FeedEvent` | Manual blocking write — `AppendResult` on majority commit |
 | `SessionEpoch` `UseCompression` `Reopen` | — | Session + lifecycle |
 | **Reading** | | |
 | `FeedReader.Fetch(limit)` `Ack` `AckCursor` `Close` `SessionEpoch` `ForEach` | ctx, page bound, cursor | Manual + pumped durable-Reader loops |

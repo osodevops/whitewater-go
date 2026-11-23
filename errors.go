@@ -52,6 +52,14 @@ func errorOf(kind ErrorKind, status int, code, message string) *Error {
 	return &Error{Kind: kind, Status: status, Code: code, Message: message}
 }
 
+var (
+	// ErrWriterClosed is returned to writes queued after Close.
+	ErrWriterClosed = errors.New("whitewater: writer closed")
+	// ErrBatchCoverage means the append-batch reply did not cover
+	// every submitted record — a wire-contract violation.
+	ErrBatchCoverage = errors.New("whitewater: batch result did not cover every record")
+)
+
 func hasKind(err error, kind ErrorKind) bool {
 	var target *Error
 	return errors.As(err, &target) && target.Kind == kind
