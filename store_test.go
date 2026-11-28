@@ -51,7 +51,7 @@ func (s *storeStub) bodiesFor(path string) []map[string]any {
 	defer s.mu.Unlock()
 	var out []map[string]any
 	for i, call := range s.calls {
-		if call == path {
+		if call == path && s.bodies[i]["store"] != SchemaStoreName {
 			out = append(out, s.bodies[i])
 		}
 	}

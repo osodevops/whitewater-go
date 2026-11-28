@@ -29,9 +29,19 @@ func (w *WriterSessionClient) UseCompression(enabled bool) *WriterSessionClient 
 }
 
 // Append issues one idempotent append; the same RequestID dedups.
+func (w *WriterSessionClient) validateWrite(ctx context.Context, key, payload []byte) error {
+	if feed := w.transport.schemaRegistry.feedForWriter(w.writer); feed != "" {
+		return w.transport.schemaRegistry.ValidateResourceWrite(ctx, feed, key, payload)
+	}
+	return nil
+}
+
 func (w *WriterSessionClient) Append(
 	ctx context.Context, input AppendInput,
 ) (AppendResult, error) {
+	if err := w.validateWrite(ctx, input.Key, input.Payload); err != nil {
+		return AppendResult{}, err
+	}
 	requestID := input.RequestID
 	if requestID == "" {
 		requestID = newUUID()
@@ -59,6 +69,9 @@ func (w *WriterSessionClient) AppendBatch(
 ) (AppendBatchResult, error) {
 	wire := make([]map[string]any, 0, len(records))
 	for _, input := range records {
+		if err := w.validateWrite(ctx, input.Key, input.Payload); err != nil {
+			return AppendBatchResult{}, err
+		}
 		requestID := input.RequestID
 		if requestID == "" {
 			requestID = newUUID()

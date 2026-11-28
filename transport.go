@@ -15,10 +15,11 @@ import (
 // transport round-robins the configured Node endpoints, attaches the
 // bearer key, and maps (status, code) pairs to typed *Error values.
 type transport struct {
-	endpoints []string
-	client    *http.Client
-	apiKey    string
-	next      atomic.Uint32
+	endpoints      []string
+	client         *http.Client
+	apiKey         string
+	next           atomic.Uint32
+	schemaRegistry *SchemaRegistry
 }
 
 func newTransport(endpoints []string, apiKey string, timeout time.Duration) *transport {
@@ -26,11 +27,13 @@ func newTransport(endpoints []string, apiKey string, timeout time.Duration) *tra
 	for _, endpoint := range endpoints {
 		trimmed = append(trimmed, strings.TrimRight(endpoint, "/"))
 	}
-	return &transport{
+	t := &transport{
 		endpoints: trimmed,
 		apiKey:    apiKey,
 		client:    &http.Client{Timeout: timeout},
 	}
+	t.schemaRegistry = newSchemaRegistry(t)
+	return t
 }
 
 func (t *transport) endpoint() string {

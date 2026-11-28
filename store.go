@@ -190,6 +190,9 @@ func (c *Client) stateStore(name string) (*StateStore, error) {
 }
 
 func newStateStore(t *transport, name string) (*StateStore, error) {
+	if t != nil && IsReservedSchemaStoreName(name) {
+		return nil, fmt.Errorf("%s is an internal schema registry store; use UpdateSchema / GetSchema / ListSchemas", SchemaStoreName)
+	}
 	name, err := dottedName(name)
 	if err != nil {
 		return nil, err
@@ -321,6 +324,9 @@ func (s *StateStore) Put(
 ) (MutationResult, error) {
 	t, err := s.bound()
 	if err != nil {
+		return MutationResult{}, err
+	}
+	if err := t.schemaRegistry.ValidateResourceWrite(ctx, s.name, key, payload); err != nil {
 		return MutationResult{}, err
 	}
 	op := map[string]any{
@@ -597,6 +603,9 @@ func (c *StateStoresClient) Define(
 ) (*StateStore, error) {
 	if spec == nil {
 		return nil, fmt.Errorf("define takes a StateStore spec — use NewStateStore(name)")
+	}
+	if IsReservedSchemaStoreName(spec.name) {
+		return nil, fmt.Errorf("%s is an internal schema registry store and cannot be registered directly", SchemaStoreName)
 	}
 	for _, key := range spec.namedKeys {
 		if source == "" && key.Extractor != nil {

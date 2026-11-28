@@ -81,6 +81,9 @@ func (f *FeedClient) TemporaryFetch(
 func (f *FeedClient) Append(
 	ctx context.Context, feed string, record FeedAppend,
 ) (AppendResult, error) {
+	if err := f.transport.schemaRegistry.ValidateResourceWrite(ctx, feed, record.Key, record.Payload); err != nil {
+		return AppendResult{}, err
+	}
 	if record.RequestID == "" {
 		record.RequestID = newUUID()
 	}

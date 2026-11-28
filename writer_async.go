@@ -57,6 +57,10 @@ func (w *FeedWriter[K, V]) WriteEvent(
 		result <- WriteResult{Err: err}
 		return result
 	}
+	if err := w.session.validateWrite(ctx, input.Key, input.Payload); err != nil {
+		result <- WriteResult{Err: err}
+		return result
+	}
 	// Pin the stable request identity at enqueue: resubmits after a
 	// StaleSession reopen carry the same id and dedupe server-side.
 	if input.RequestID == "" {

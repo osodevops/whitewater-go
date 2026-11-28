@@ -176,7 +176,77 @@ func (c *Client) createWriter(ctx context.Context, name, feed string) (ControlEx
 	if err != nil {
 		return ControlExecution{}, err
 	}
+	c.transport.schemaRegistry.registerWriterFeed(n, f)
 	return c.WCL(ctx, "CREATE WRITER "+n+" TO "+f)
+}
+
+func (c *Client) Schemas() *SchemaRegistry {
+	return c.transport.schemaRegistry
+}
+
+func (c *Client) UpdateSchema(
+	ctx context.Context,
+	resource, definition string,
+	target SchemaTarget,
+	stype SchemaType,
+	compat ...SchemaCompatibility,
+) (SchemaEntry, error) {
+	return c.transport.schemaRegistry.UpdateSchema(ctx, resource, definition, target, stype, compat...)
+}
+
+func (c *Client) GetSchema(
+	ctx context.Context, resource string, target SchemaTarget,
+) (*SchemaEntry, error) {
+	return c.transport.schemaRegistry.GetSchema(ctx, resource, target)
+}
+
+func (c *Client) ListSchemas(ctx context.Context) ([]SchemaEntry, error) {
+	return c.transport.schemaRegistry.ListSchemas(ctx)
+}
+
+func (c *Client) CheckSchemaCompatibility(
+	ctx context.Context, resource, definition string, target SchemaTarget, stype SchemaType,
+) (SchemaCompatibilityResult, error) {
+	return c.transport.schemaRegistry.CheckCompatibility(ctx, resource, definition, target, stype)
+}
+
+func (c *Client) UpdateSchemaCompatibility(
+	ctx context.Context, resource string, target SchemaTarget, compat SchemaCompatibility,
+) (SchemaEntry, error) {
+	return c.transport.schemaRegistry.UpdateCompatibility(ctx, resource, target, compat)
+}
+
+func (c *Client) LinkSchema(
+	ctx context.Context,
+	sourceResource string,
+	sourceTarget SchemaTarget,
+	linkedResource string,
+	linkedTarget SchemaTarget,
+) (SchemaEntry, error) {
+	return c.transport.schemaRegistry.LinkSchema(ctx, sourceResource, sourceTarget, linkedResource, linkedTarget)
+}
+
+func (c *Client) ReplicateSchemaTo(
+	ctx context.Context,
+	targetClient *Client,
+	sourceCluster string,
+	resource string,
+	target SchemaTarget,
+) (SchemaEntry, error) {
+	entry, err := c.GetSchema(ctx, resource, target)
+	if err != nil {
+		return SchemaEntry{}, err
+	}
+	if entry == nil {
+		return SchemaEntry{}, errorOf(KindRefused, 404, "schema.not_found", "Schema not found for "+resource)
+	}
+	return targetClient.Schemas().ReplicateEntry(ctx, *entry, sourceCluster)
+}
+
+func (c *Client) RemoveSchema(
+	ctx context.Context, resource string, target SchemaTarget,
+) (bool, error) {
+	return c.transport.schemaRegistry.RemoveSchema(ctx, resource, target)
 }
 
 // createReader executes CREATE READER <name> FROM <feed> START AT

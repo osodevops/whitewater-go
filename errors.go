@@ -23,6 +23,8 @@ const (
 	// KindAmbiguous covers 5xx results that may have committed; dedup
 	// retries are required to disambiguate.
 	KindAmbiguous
+	// KindSchemaValidation means client-side schema validation or compatibility failed.
+	KindSchemaValidation
 )
 
 // Error is the single typed failure surface. Kind selects the retry
@@ -82,6 +84,9 @@ func IsAmbiguous(err error) bool { return hasKind(err, KindAmbiguous) }
 
 // IsRefused reports outright rejection; fix the request first.
 func IsRefused(err error) bool { return hasKind(err, KindRefused) }
+
+// IsSchemaValidation reports client-side schema validation failure.
+func IsSchemaValidation(err error) bool { return hasKind(err, KindSchemaValidation) }
 
 // mapError maps a (status, body) pair to a typed *Error, mirroring the
 // shared classification in sdk/spec/PROTOCOL.md.
