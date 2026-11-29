@@ -30,7 +30,14 @@ func newTransport(endpoints []string, apiKey string, timeout time.Duration) *tra
 	t := &transport{
 		endpoints: trimmed,
 		apiKey:    apiKey,
-		client:    &http.Client{Timeout: timeout},
+		client: &http.Client{
+			Timeout: timeout,
+			Transport: &http.Transport{
+				MaxIdleConns:        256,
+				MaxIdleConnsPerHost: 128,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 	}
 	t.schemaRegistry = newSchemaRegistry(t)
 	return t
