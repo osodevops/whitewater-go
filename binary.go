@@ -271,3 +271,67 @@ func (w *WriterSessionClient) SessionEpoch() int64 { return w.sessionEpoch }
 func (c *Client) BindWriterAtEpoch(writer string, epoch int64) *WriterSessionClient {
 	return c.writer(writer, epoch)
 }
+
+// StartBinaryPageStream starts an HTTP request for a binary FSR2 page, reads the 8+nextLen header immediately,
+// and returns (pageCount, nextCursor, bodyClosure) so the caller can pipeline the next page request before draining the body.
+func (c *Client) StartBinaryPageStream(ctx context.Context, feed string, after string, limit int) (int, string, func() (int64, error), error) {
+	body := map[string]any{"feed": feed, "limit": limit}
+	if after != "" {
+		body["after"] = after
+	}
+	encoded, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.transport.endpoint()+"/v1/readers/temporary/fetch", bytes.NewReader(encoded))
+	if err != nil {
+		return 0, "", nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.transport.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/vnd.whitewater.frames")
+	resp, err := c.transport.client.Do(req)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return 0, "", nil, fmt.Errorf("fetch http %d", resp.StatusCode)
+	}
+	var hdr [8]byte
+	if _, err := io.ReadFull(resp.Body, hdr[:]); err != nil {
+		resp.Body.Close()
+		return 0, "", nil, nil
+	}
+	count := int(binary.LittleEndian.Uint32(hdr[0:4]))
+	nextLen := int(binary.LittleEndian.Uint32(hdr[4:8]))
+	if count == 0 {
+		resp.Body.Close()
+		return 0, "", nil, nil
+	}
+	nextBuf := make([]byte, nextLen)
+	if nextLen > 0 {
+		if _, err := io.ReadFull(resp.Body, nextBuf); err != nil {
+			resp.Body.Close()
+			return 0, "", nil, err
+		}
+	}
+	nextCur := string(nextBuf)
+	drain := func() (int64, error) {
+		defer resp.Body.Close()
+		tail, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return 0, err
+		}
+		pos := 0
+		var totalBytes int64
+		for i := 0; i < count; i++ {
+			curLen := int(binary.LittleEndian.Uint32(tail[pos : pos+4]))
+			pos += 4 + curLen
+			frameLen := int(binary.LittleEndian.Uint32(tail[pos : pos+4]))
+			pos += 4
+			valLen := int(binary.BigEndian.Uint32(tail[pos+68 : pos+72]))
+			totalBytes += int64(valLen)
+			pos += frameLen
+		}
+		return totalBytes, nil
+	}
+	return count, nextCur, drain, nil
+}

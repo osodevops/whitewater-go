@@ -361,21 +361,50 @@ func main() {
 		var count int64
 		var bytesRead int64
 		after := ""
-		for count < int64(records) {
-			c, b, next, err := client.FetchBinaryPage(ctx, fullFeed, after, pageLimit)
-			if err != nil {
-				panic(err)
-			}
-			if c == 0 {
-				break
-			}
-			count += int64(c)
-			bytesRead += b
-			if next == "" || next == after {
-				break
-			}
-			after = next
+		type pageRes struct {
+			c     int
+			next  string
+			drain func() (int64, error)
+			err   error
 		}
+		startPage := func(cur string) chan pageRes {
+			ch := make(chan pageRes, 1)
+			go func() {
+				c, next, drain, err := client.StartBinaryPageStream(ctx, fullFeed, cur, pageLimit)
+				ch <- pageRes{c, next, drain, err}
+			}()
+			return ch
+		}
+		var drainWg sync.WaitGroup
+		var bytesAtomic atomic.Int64
+		curCh := startPage("")
+		for count < int64(records) && curCh != nil {
+			pr := <-curCh
+			if pr.err != nil {
+				panic(pr.err)
+			}
+			if pr.c == 0 {
+				break
+			}
+			var nextCh chan pageRes
+			if pr.next != "" && pr.next != after && (count+int64(pr.c)) < int64(records) {
+				nextCh = startPage(pr.next)
+			}
+			drainWg.Add(1)
+			go func(d func() (int64, error)) {
+				defer drainWg.Done()
+				b, err := d()
+				if err != nil {
+					panic(err)
+				}
+				bytesAtomic.Add(b)
+			}(pr.drain)
+			count += int64(pr.c)
+			after = pr.next
+			curCh = nextCh
+		}
+		drainWg.Wait()
+		bytesRead = bytesAtomic.Load()
 		sec := time.Since(started).Seconds()
 		rOut, _ := json.Marshal(map[string]any{
 			"system": "whitewater-go", "mode": "read", "records": count,
