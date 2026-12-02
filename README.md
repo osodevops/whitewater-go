@@ -526,3 +526,7 @@ escape hatches for the same wire contract.
 | `WCL(ctx, script)` `WCLWithID` `Commands(ctx, []map)` `Domain.Writer`/`Reader`/`MemberClient`/`FeedOps` | script, raw commands | Byte-level wire access |
 | `*Error` | `Kind`, wire `code` | `IsRefused` `IsStaleSession` `IsAmbiguous` `IsConflict` `IsUnavailable` `IsLeaseConflict` |
 | `testkit.NewRiverbed(t)` | `*testing.T` | Loopback wire-contract test double |
+
+## License
+
+Apache-2.0 — Copyright 2026 Finnstream Oy. See [LICENSE](LICENSE).
