@@ -210,6 +210,14 @@ type StoreRow struct {
 	Payload       []byte
 	AppliedCursor *string
 	Freshness     *StoreFreshness
+	// Metadata is the optional record Metadata the writing mutation
+	// carried — the same writer-supplied key/value bytes Feed records
+	// accept. Empty when the row was written without metadata (or the
+	// server predates row metadata).
+	Metadata map[string][]byte
+	// UpdatedAtNs is the Unix epoch nanoseconds of the mutation that last
+	// wrote the row; zero when the server predates row update times.
+	UpdatedAtNs int64
 }
 
 // StoreRows is a named-key lookup result: every primary row the value

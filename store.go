@@ -322,6 +322,20 @@ func (s *StateStore) Put(
 	named map[string]any,
 	mutationID ...string,
 ) (MutationResult, error) {
+	return s.PutWithMetadata(ctx, key, payload, named, nil, mutationID...)
+}
+
+// PutWithMetadata inserts or replaces one row carrying optional record
+// Metadata — the same writer-supplied key/value bytes Feed records accept.
+// A put replaces the row wholesale: pass the metadata the row should keep,
+// or nil to write the row without metadata.
+func (s *StateStore) PutWithMetadata(
+	ctx context.Context,
+	key, payload []byte,
+	named map[string]any,
+	metadata map[string][]byte,
+	mutationID ...string,
+) (MutationResult, error) {
 	t, err := s.bound()
 	if err != nil {
 		return MutationResult{}, err
@@ -340,6 +354,13 @@ func (s *StateStore) Put(
 			return MutationResult{}, err
 		}
 		op["named"] = values
+	}
+	if len(metadata) > 0 {
+		wire := make(map[string]any, len(metadata))
+		for name, value := range metadata {
+			wire[name] = base64.StdEncoding.EncodeToString(value)
+		}
+		op["metadata_base64"] = wire
 	}
 	raw, err := t.post(ctx, "/v1/state-stores/mutate", map[string]any{
 		"store":       s.name,
@@ -398,6 +419,8 @@ func (s *StateStore) Get(
 	if cursor := stringField(object, "applied_cursor"); cursor != "" {
 		row.AppliedCursor = &cursor
 	}
+	row.Metadata = decodeRowMetadata(object)
+	row.UpdatedAtNs = decodeRowUpdatedAtNs(object)
 	return row, nil
 }
 

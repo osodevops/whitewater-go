@@ -332,6 +332,39 @@ func decodeStoreFreshness(object map[string]any) StoreFreshness {
 	}
 }
 
+// decodeRowMetadata parses a row's optional metadata_base64 object,
+// tolerating servers that predate the field.
+func decodeRowMetadata(node map[string]any) map[string][]byte {
+	raw, ok := node["metadata_base64"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	metadata := make(map[string][]byte, len(raw))
+	for name, value := range raw {
+		if text, ok := value.(string); ok {
+			if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
+				metadata[name] = decoded
+			}
+		}
+	}
+	return metadata
+}
+
+// decodeRowUpdatedAtNs parses the row write time as a decimal string or
+// number, tolerating servers that predate the field.
+func decodeRowUpdatedAtNs(node map[string]any) int64 {
+	switch value := node["updated_at_ns"].(type) {
+	case string:
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err == nil {
+			return parsed
+		}
+	case float64:
+		return int64(value)
+	}
+	return 0
+}
+
 func decodeStoreRows(object map[string]any, freshness *StoreFreshness) []StoreRow {
 	raw, ok := object["rows"].([]any)
 	if !ok {
@@ -349,6 +382,8 @@ func decodeStoreRows(object map[string]any, freshness *StoreFreshness) []StoreRo
 		if cursor := stringField(node, "applied_cursor"); cursor != "" {
 			row.AppliedCursor = &cursor
 		}
+		row.Metadata = decodeRowMetadata(node)
+		row.UpdatedAtNs = decodeRowUpdatedAtNs(node)
 		rows = append(rows, row)
 	}
 	return rows
