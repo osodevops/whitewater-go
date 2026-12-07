@@ -215,9 +215,15 @@ type StoreRow struct {
 	// accept. Empty when the row was written without metadata (or the
 	// server predates row metadata).
 	Metadata map[string][]byte
+	// CreatedAtNs is the Unix epoch nanoseconds when the row was first
+	// created; zero when the server predates row creation times.
+	CreatedAtNs int64
 	// UpdatedAtNs is the Unix epoch nanoseconds of the mutation that last
 	// wrote the row; zero when the server predates row update times.
 	UpdatedAtNs int64
+	// UpdateCount is the monotonic per-row write counter (1 on create,
+	// incremented on update); zero when the server predates row update counts.
+	UpdateCount uint64
 }
 
 // StoreRows is a named-key lookup result: every primary row the value

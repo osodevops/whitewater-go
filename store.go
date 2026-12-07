@@ -420,7 +420,9 @@ func (s *StateStore) Get(
 		row.AppliedCursor = &cursor
 	}
 	row.Metadata = decodeRowMetadata(object)
-	row.UpdatedAtNs = decodeRowUpdatedAtNs(object)
+	row.CreatedAtNs = decodeRowTimestampNs(object, "created_at_ns")
+	row.UpdatedAtNs = decodeRowTimestampNs(object, "updated_at_ns")
+	row.UpdateCount = decodeRowUpdateCount(object)
 	return row, nil
 }
 

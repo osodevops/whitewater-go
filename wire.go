@@ -350,10 +350,10 @@ func decodeRowMetadata(node map[string]any) map[string][]byte {
 	return metadata
 }
 
-// decodeRowUpdatedAtNs parses the row write time as a decimal string or
+// decodeRowTimestampNs parses a row timestamp as a decimal string or
 // number, tolerating servers that predate the field.
-func decodeRowUpdatedAtNs(node map[string]any) int64 {
-	switch value := node["updated_at_ns"].(type) {
+func decodeRowTimestampNs(node map[string]any, field string) int64 {
+	switch value := node[field].(type) {
 	case string:
 		parsed, err := strconv.ParseInt(value, 10, 64)
 		if err == nil {
@@ -361,6 +361,21 @@ func decodeRowUpdatedAtNs(node map[string]any) int64 {
 		}
 	case float64:
 		return int64(value)
+	}
+	return 0
+}
+
+func decodeRowUpdateCount(node map[string]any) uint64 {
+	switch value := node["update_count"].(type) {
+	case float64:
+		if value > 0 {
+			return uint64(value)
+		}
+	case string:
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		if err == nil {
+			return parsed
+		}
 	}
 	return 0
 }
@@ -383,7 +398,9 @@ func decodeStoreRows(object map[string]any, freshness *StoreFreshness) []StoreRo
 			row.AppliedCursor = &cursor
 		}
 		row.Metadata = decodeRowMetadata(node)
-		row.UpdatedAtNs = decodeRowUpdatedAtNs(node)
+		row.CreatedAtNs = decodeRowTimestampNs(node, "created_at_ns")
+		row.UpdatedAtNs = decodeRowTimestampNs(node, "updated_at_ns")
+		row.UpdateCount = decodeRowUpdateCount(node)
 		rows = append(rows, row)
 	}
 	return rows
