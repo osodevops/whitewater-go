@@ -52,11 +52,24 @@ func (t *transport) get(ctx context.Context, path string) (json.RawMessage, erro
 }
 
 func (t *transport) post(ctx context.Context, path string, body any) (json.RawMessage, error) {
-	return t.roundTrip(ctx, http.MethodPost, path, body)
+	return t.roundTripOn(ctx, t.endpoint(), http.MethodPost, path, body)
+}
+
+func (t *transport) postOn(ctx context.Context, base, path string, body any) (json.RawMessage, error) {
+	if base == "" {
+		base = t.endpoint()
+	}
+	return t.roundTripOn(ctx, base, http.MethodPost, path, body)
 }
 
 func (t *transport) roundTrip(
 	ctx context.Context, method, path string, body any,
+) (json.RawMessage, error) {
+	return t.roundTripOn(ctx, t.endpoint(), method, path, body)
+}
+
+func (t *transport) roundTripOn(
+	ctx context.Context, base, method, path string, body any,
 ) (json.RawMessage, error) {
 	var reader io.Reader
 	if body != nil {
@@ -67,7 +80,7 @@ func (t *transport) roundTrip(
 		reader = bytes.NewReader(encoded)
 	}
 	request, err := http.NewRequestWithContext(
-		ctx, method, t.endpoint()+path, reader)
+		ctx, method, base+path, reader)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}

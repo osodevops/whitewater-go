@@ -1,6 +1,25 @@
 package whitewater
 
-import "context"
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+type writerRouteEntry struct {
+	endExclusive *[16]byte
+	ownerBase    string
+}
+
+type writerRouteState struct {
+	mu     sync.RWMutex
+	epoch  uint64
+	routes []writerRouteEntry
+}
 
 // AppendInput is one record in a Writer append or batch.
 type AppendInput struct {
@@ -20,6 +39,7 @@ type WriterSessionClient struct {
 	writer       string
 	sessionEpoch int64
 	compression  bool
+	routes       *writerRouteState
 }
 
 func (w *WriterSessionClient) UseCompression(enabled bool) *WriterSessionClient {
@@ -64,8 +84,151 @@ func (w *WriterSessionClient) Append(
 
 // AppendBatch issues one epoch-fenced batch; each record carries its
 // own RequestID.
+func (w *WriterSessionClient) ensureRouteState() *writerRouteState {
+	if w.routes == nil {
+		w.routes = &writerRouteState{}
+	}
+	return w.routes
+}
+
+// RouteEpoch returns the cached Feed route-version token.
+func (w *WriterSessionClient) RouteEpoch() uint64 {
+	if w.routes == nil {
+		return 0
+	}
+	w.routes.mu.RLock()
+	defer w.routes.mu.RUnlock()
+	return w.routes.epoch
+}
+
+// RefreshRoutes refreshes the cached Active Range route table from POST /v1/writers/routes.
+func (w *WriterSessionClient) RefreshRoutes(ctx context.Context) (uint64, error) {
+	raw, err := w.transport.post(ctx, "/v1/writers/routes", map[string]any{"writer": w.writer})
+	if err != nil {
+		return 0, err
+	}
+	w.applyRouteJSON(raw)
+	return w.RouteEpoch(), nil
+}
+
+func (w *WriterSessionClient) applyRouteJSON(raw json.RawMessage) {
+	if len(raw) == 0 || w.transport == nil {
+		return
+	}
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return
+	}
+	epoch := uint64(intField(object, "route_epoch"))
+	arr, ok := object["range_routes"].([]any)
+	if !ok {
+		arr, ok = object["routes"].([]any)
+	}
+	if !ok || len(arr) == 0 {
+		return
+	}
+	eps := w.transport.endpoints
+	entries := make([]writerRouteEntry, 0, len(arr))
+	for _, item := range arr {
+		node, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		var endPtr *[16]byte
+		if endStr := stringField(node, "end_exclusive"); len(endStr) == 32 {
+			if decoded, err := hex.DecodeString(endStr); err == nil && len(decoded) == 16 {
+				var b [16]byte
+				copy(b[:], decoded)
+				endPtr = &b
+			}
+		}
+		owner := stringField(node, "owner")
+		ownerBase := ""
+		for i, ep := range eps {
+			num := strconv.Itoa(i + 1)
+			if strings.HasSuffix(owner, "node"+num) || strings.HasSuffix(owner, "-"+num) {
+				ownerBase = ep
+				break
+			}
+		}
+		if ownerBase == "" && len(eps) > 0 {
+			ownerBase = eps[0]
+		}
+		entries = append(entries, writerRouteEntry{endExclusive: endPtr, ownerBase: ownerBase})
+	}
+	state := w.ensureRouteState()
+	state.mu.Lock()
+	state.epoch = epoch
+	state.routes = entries
+	state.mu.Unlock()
+}
+
+func selectWriterRoute(routes []writerRouteEntry, key []byte) int {
+	if len(routes) <= 1 || len(key) == 0 {
+		return 0
+	}
+	tok := KeyToken(key)
+	for i, r := range routes {
+		if r.endExclusive == nil || bytes.Compare(tok[:], r.endExclusive[:]) < 0 {
+			return i
+		}
+	}
+	return len(routes) - 1
+}
+
 func (w *WriterSessionClient) AppendBatch(
 	ctx context.Context, records []AppendInput,
+) (AppendBatchResult, error) {
+	var cachedEpoch uint64
+	var routes []writerRouteEntry
+	if w.routes != nil {
+		w.routes.mu.RLock()
+		cachedEpoch = w.routes.epoch
+		routes = w.routes.routes
+		w.routes.mu.RUnlock()
+	}
+	if len(routes) > 1 && len(records) > 1 {
+		idxBuckets := make([][]int, len(routes))
+		recBuckets := make([][]AppendInput, len(routes))
+		for i, r := range records {
+			rIdx := selectWriterRoute(routes, r.Key)
+			idxBuckets[rIdx] = append(idxBuckets[rIdx], i)
+			recBuckets[rIdx] = append(recBuckets[rIdx], r)
+		}
+		nonEmpty := 0
+		for _, b := range recBuckets {
+			if len(b) > 0 {
+				nonEmpty++
+			}
+		}
+		if nonEmpty > 1 {
+			ordered := make([]AppendResult, len(records))
+			var lastFeedback ServerFeedback
+			for rIdx, subRecords := range recBuckets {
+				if len(subRecords) == 0 {
+					continue
+				}
+				sub, err := w.sendSubBatch(ctx, routes[rIdx].ownerBase, subRecords, cachedEpoch)
+				if err != nil {
+					return AppendBatchResult{}, err
+				}
+				lastFeedback = sub.Feedback
+				for j, origIdx := range idxBuckets[rIdx] {
+					ordered[origIdx] = sub.Results[j]
+				}
+			}
+			return AppendBatchResult{Results: ordered, Feedback: lastFeedback}, nil
+		}
+	}
+	target := ""
+	if len(routes) > 0 && len(records) > 0 {
+		target = routes[selectWriterRoute(routes, records[0].Key)].ownerBase
+	}
+	return w.sendSubBatch(ctx, target, records, cachedEpoch)
+}
+
+func (w *WriterSessionClient) sendSubBatch(
+	ctx context.Context, target string, records []AppendInput, cachedEpoch uint64,
 ) (AppendBatchResult, error) {
 	wire := make([]map[string]any, 0, len(records))
 	for _, input := range records {
@@ -83,8 +246,17 @@ func (w *WriterSessionClient) AppendBatch(
 		}
 		wire = append(wire, body)
 	}
-	raw, err := w.transport.post(ctx, "/v1/writers/append-batch",
-		map[string]any{"records": wire})
+	payload := map[string]any{"records": wire}
+	var raw json.RawMessage
+	var err error
+	if target != "" {
+		raw, err = w.transport.postOn(ctx, target, "/v1/writers/append-batch", payload)
+		if err != nil && IsUnavailable(err) {
+			raw, err = w.transport.post(ctx, "/v1/writers/append-batch", payload)
+		}
+	} else {
+		raw, err = w.transport.post(ctx, "/v1/writers/append-batch", payload)
+	}
 	if err != nil {
 		return AppendBatchResult{}, err
 	}
@@ -100,6 +272,10 @@ func (w *WriterSessionClient) AppendBatch(
 			}
 		}
 	}
-	feedback, _ := body["feedback"].(map[string]any)
-	return AppendBatchResult{Results: results, Feedback: decodeFeedback(feedback)}, nil
+	feedbackMap, _ := body["feedback"].(map[string]any)
+	fb := decodeFeedback(feedbackMap)
+	if fb.RouteEpoch > 0 && cachedEpoch > 0 && fb.RouteEpoch != cachedEpoch {
+		_, _ = w.RefreshRoutes(ctx)
+	}
+	return AppendBatchResult{Results: results, Feedback: fb}, nil
 }

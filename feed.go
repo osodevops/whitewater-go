@@ -412,19 +412,15 @@ func (f *Feed[K, V]) Writer(ctx context.Context, writerName string) (*FeedWriter
 			return nil, err
 		}
 	}
-	epoch, err := f.openWriterSession(ctx, writerName)
+	sessionClient, err := f.openWriterSessionClient(ctx, writerName)
 	if err != nil {
 		return nil, err
 	}
 	return &FeedWriter[K, V]{
-		session:  f.client.writer(writerName, epoch),
+		session:  sessionClient,
 		keyCodec: f.keyCodec, valueCodec: f.valueCodec,
 		reopen: func(ctx context.Context) (*WriterSessionClient, error) {
-			fresh, err := f.openWriterSession(ctx, writerName)
-			if err != nil {
-				return nil, err
-			}
-			return f.client.writer(writerName, fresh), nil
+			return f.openWriterSessionClient(ctx, writerName)
 		},
 	}, nil
 }
@@ -525,21 +521,23 @@ func (f *Feed[K, V]) Consumer(reader string) *FeedConsumer[K, V] {
 	return newFeedConsumer(f, reader)
 }
 
-func (f *Feed[K, V]) openWriterSession(ctx context.Context, writerName string) (int64, error) {
+func (f *Feed[K, V]) openWriterSessionClient(ctx context.Context, writerName string) (*WriterSessionClient, error) {
 	execution, err := f.client.openWriterSession(ctx, writerName)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if len(execution.Results) == 0 {
-		return 0, fmt.Errorf("open_writer_session returned no results for %s", writerName)
+		return nil, fmt.Errorf("open_writer_session returned no results for %s", writerName)
 	}
 	var data struct {
 		SessionEpoch int64 `json:"session_epoch"`
 	}
 	if err := json.Unmarshal(execution.Results[0].Data, &data); err != nil || data.SessionEpoch == 0 {
-		return 0, fmt.Errorf("open_writer_session returned no session_epoch for %s", writerName)
+		return nil, fmt.Errorf("open_writer_session returned no session_epoch for %s", writerName)
 	}
-	return data.SessionEpoch, nil
+	w := f.client.writer(writerName, data.SessionEpoch)
+	w.applyRouteJSON(execution.Results[0].Data)
+	return w, nil
 }
 
 func decodeFeedMessages[K comparable, V any](

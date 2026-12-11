@@ -113,6 +113,7 @@ func decodeFeedback(object map[string]any) ServerFeedback {
 		RetryAfterMs:          int(intField(object, "retry_after_ms")),
 		MaxFrameBytes:         intField(object, "max_frame_bytes"),
 		HotKey:                boolField(object, "hot_key"),
+		RouteEpoch:            uint64(intField(object, "route_epoch")),
 	}
 }
 
