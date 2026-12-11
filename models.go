@@ -29,6 +29,8 @@ type ServerFeedback struct {
 	MaxFrameBytes         int64
 	HotKey                bool
 	RouteEpoch            uint64
+	QueueDepth            uint64
+	CommitLatencyUs       uint64
 }
 
 // AppendResult is the outcome of one idempotent append.

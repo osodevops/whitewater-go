@@ -114,6 +114,8 @@ func decodeFeedback(object map[string]any) ServerFeedback {
 		MaxFrameBytes:         intField(object, "max_frame_bytes"),
 		HotKey:                boolField(object, "hot_key"),
 		RouteEpoch:            uint64(intField(object, "route_epoch")),
+		QueueDepth:            uint64(intField(object, "queue_depth")),
+		CommitLatencyUs:       uint64(intField(object, "commit_latency_us")),
 	}
 }
 
