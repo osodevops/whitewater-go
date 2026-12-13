@@ -23,7 +23,7 @@ hand-rolled in `newUUID`, JSON is `encoding/json` only.
 Every method takes a `context.Context` — cancellation and deadlines
 propagate to the wire.
 
-### `transport`
+### `Transport`
 
 Holds the endpoint list and API key. `post`/`get` round-robin the
 endpoints, attach `authorization: Bearer <key>`, and map every non-2xx
@@ -34,7 +34,7 @@ one of `KindStaleSession`, `KindConflict`, `KindLeaseConflict`,
 applied the write; **retry with the same `request_id`**, never a new
 one).
 
-### `wire.go` / `models.go`
+### `Wire`
 
 The only place request bodies are built and responses decoded. Keys,
 payloads, and metadata values are base64 `[]byte`; `event_time_ns`/
@@ -122,6 +122,20 @@ c.Commands(ctx, []map[string]any{{
 you.) `DROP` is spelled in WCL for every resource including stores:
 `c.WCL(ctx, "DROP STATESTORE accounts.employees")` ≡ `store.Drop(ctx)`.
 
+## Domains — strongly-typed navigation
+
+`client.Domain(name)` / `client.GetDomain(ctx, name)` return a
+strongly-typed handle that composes relative names (`"orders"` ->
+`shop.orders`) and caches catalog views (`Feeds`, `Readers`, `Writers`,
+`Subscriptions`, `Pipes`, `Indexes`, `StateStores`).
+
+### Fluent Readers and Writers
+
+`domain.CreateReader(feed)` and `domain.CreateWriter(feed)` return
+builders that declare the resource idempotently and open a session with
+the Feed's codecs bound (`ReaderID`, `ReaderStartPoint`, `MaxPageSize`,
+`WriterID`, `Open`).
+
 ## Reading
 
 Three shapes, in increasing durability:
@@ -165,6 +179,16 @@ consumers: `Join` → `Claim`/`Renew`/`Release` → `Fetch` → `Ack`.
 - **Named session**: `c.OpenWriterSession(ctx, name)` returns a
   `session_epoch` in `Results[0].Data`; bind `c.Writer(name, epoch)`
   and `Append` with a stable `RequestID` per logical write.
+- **Range-affine owner-direct batching**: `WriterSessionClient` caches
+  `range_routes` and `route_epoch` from `OPEN WRITER SESSION`, partitions
+  multi-range `AppendBatch` calls by 16-byte BLAKE3 `KeyToken` directly
+  to each range's Append Owner, and refreshes routes via
+  `POST /v1/writers/routes` whenever `Feedback.RouteEpoch` advances.
+- **Auto-tune & virtual clock**: `PredictiveAutoTuner` and `VirtualClock`
+  ("time machine") adapt batch cap and linger from observed arrival
+  rate, a `[0.0, 1.0]` performance slider, server
+  `QueueDepth`/`CommitLatencyUs` feedback, and a 96-slot daily load
+  curve.
 - **Ad-hoc**: `c.Feeds.Append(ctx, feed, record)` — ephemeral writer
   identity; same request-id dedup rule.
 

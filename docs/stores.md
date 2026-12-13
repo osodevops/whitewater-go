@@ -5,6 +5,11 @@ RF3-replicated, Fjall-backed, and queryable from any Node. The SDK's
 `StateStore` is a thin facade over it: it holds no rows, keeps no local
 projection, and every operation is an HTTP call with freshness evidence.
 
+## Declaring
+
+Stores live inside Domains like Feeds do — declare through the Domain
+handle and every name resolves inside it:
+
 ```go
 accounts, _ := client.CreateDomain(ctx, "accounts")
 spec, _ := whitewater.NewStateStore("employees")     // -> accounts.employees
@@ -19,7 +24,7 @@ store, err := accounts.DefineStateStore(ctx, spec, nil)
 declared at creation; at most `whitewater.MaxNamedKeys` (10). Adding a
 key to an existing store has no effect server-side.
 
-## Typed stores — codecs do the serialization
+## Binding a typed facade
 
 The raw facade carries `[]byte` keys/payloads; `Store[K, V]` binds a
 key codec and a payload codec once so every `Put`/`Get`/`Iterate`
@@ -52,6 +57,12 @@ raw := whitewater.RebindStore(profiles, whitewater.StringCodec(),
 byte-level `domain.StateStore(relative)` facade below remains for raw
 access and declaration.
 
+### Schema codecs — protobuf and Avro
+
+The Riverbed is bytes-only, so schema formats are a client-side
+concern: pass any `FuncCodec` (`ProtobufCodec`, `AvroCodec`, or custom
+encode/decode functions) to `StoreOfDomain(domain, name, keyCodec, valueCodec)`.
+
 ## Writing & `StoreKeySet`
 
 Embed `whitewater.BaseStoreKeySet` in a struct for strongly-typed secondary-key postings, or use `NewStoreKeySet` / `BuildStoreKeySet` / `PutWithKey` / raw maps:
@@ -81,6 +92,9 @@ _, err = profiles.PutWithKey(ctx, "emp-1", profile, profile.Passport)
 // 3. Raw map is still supported for dynamic keys:
 _, err = store.Put(ctx, []byte("user-1"), []byte("profile-1"),
     map[string]any{"passport": "P111", "department": "eng", "score": 42})   // mutation_id auto-generated
+_, err = store.PutWithMetadata(ctx, []byte("user-1"), []byte("profile-1"),
+    map[string]any{"department": "eng"},
+    map[string][]byte{"trace": []byte("t-1")})                        // optional row Metadata
 _, err = store.Delete(ctx, []byte("user-1"), "stable-mutation-uuid")
 ```
 
@@ -101,6 +115,10 @@ _, err = store.Delete(ctx, []byte("user-1"), "stable-mutation-uuid")
 row, err := store.Get(ctx, []byte("user-1"))                                   // *StoreRow | nil
 row, err  = store.Get(ctx, []byte("user-1"), whitewater.Strict(500*time.Millisecond))  // bounded-wait for freshness
 row.Payload                        // []byte
+row.Metadata                       // map[string][]byte optional row Metadata
+row.CreatedAtNs                    // int64 Unix epoch ns when first created
+row.UpdatedAtNs                    // int64 Unix epoch ns of last mutation
+row.UpdateCount                    // uint64 monotonic write count (1 on create)
 row.Freshness                      // AppliedSeq / CommittedSeq / Behind / ServedBy
 
 rows, err := store.GetBy(ctx, "department", "eng")

@@ -339,7 +339,7 @@ Rows carry freshness evidence: `Get`/`GetBy` read immediately, while
 frontier rather than answering stale. `domain.Store(relative)` binds the
 default `Store[string, []byte]`; the byte-level
 `domain.StateStore(relative)` facade remains for raw access. See
-[docs/stores.md](docs/stores.md) for the full store guide.
+[docs/stores.md](docs/stores.md) for the full store guide. Every returned row also exposes optional record Metadata plus built-in lifecycle counters (`row.Metadata`, `row.CreatedAtNs`, `row.UpdatedAtNs`, and `row.UpdateCount`).
 
 ## Working with Pipes
 

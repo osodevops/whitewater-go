@@ -25,6 +25,16 @@ client := whitewater.NewClient(
 ops, _ := client.CreateDomain(ctx, "ops")
 ```
 
+## Names live inside Domains
+
+Every name in this guide is a dotted name scoped to a **Domain**:
+`ops.orders.hourly` is `orders.hourly` inside Domain `ops`. The
+Domain handle composes names for you — `ops.Resolve(relative)`
+produces the full wire name, while `ops.Feed(...)`, `ops.Pipe(...)`,
+and `ops.StateStore(...)` bind typed handles directly. Pipe
+*endpoints* can also cross Domains deliberately via `whitewater.Abs("other.name")`
+or a handle from another Domain.
+
 ## 1. Prerequisites: subscriptions and stores
 
 Every Pipe names a **Subscription** — the durable delivery lease it pulls
