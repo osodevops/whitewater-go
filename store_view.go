@@ -8,7 +8,7 @@ import (
 // Row is one StateStore row with key and payload decoded through the
 // store's bound codecs — the StoreRow fields carry through; only the
 // values are typed.
-type Row[K comparable, V any] struct {
+type Row[K SimpleKey, V any] struct {
 	Key           K
 	Value         V
 	AppliedCursor *string
@@ -18,7 +18,7 @@ type Row[K comparable, V any] struct {
 // RowPage is one bounded typed iteration page in primary-key order.
 // NextKey continues the scan; PinnedSeq is the replica's applied
 // journal position.
-type RowPage[K comparable, V any] struct {
+type RowPage[K SimpleKey, V any] struct {
 	Rows      []Row[K, V]
 	NextKey   *K
 	PinnedSeq int64
@@ -27,7 +27,7 @@ type RowPage[K comparable, V any] struct {
 
 // RowsResult is a named-key lookup result: every primary row the value
 // points at plus the serving replica's freshness evidence.
-type RowsResult[K comparable, V any] struct {
+type RowsResult[K SimpleKey, V any] struct {
 	Rows      []Row[K, V]
 	Freshness StoreFreshness
 }
@@ -49,7 +49,7 @@ type RowsResult[K comparable, V any] struct {
 //	spec.AddUniqueKey("passport")
 //	raw, _ := domain.DefineStateStore(ctx, spec)
 //	store := whitewater.StoreOfBound[string, Profile](raw, kc, vc)
-type Store[K comparable, V any] struct {
+type Store[K SimpleKey, V any] struct {
 	store      *StateStore
 	keyCodec   Codec[K]
 	valueCodec Codec[V]
@@ -57,7 +57,7 @@ type Store[K comparable, V any] struct {
 
 // StoreOfDomain binds a declared StateStore under explicit codecs; nil codec
 // arguments default to CodecFor (JSON for object types).
-func storeOf[K comparable, V any](
+func storeOf[K SimpleKey, V any](
 	client *Client,
 	name string,
 	keyCodec Codec[K],
@@ -83,11 +83,13 @@ func (c *Client) store(name string) (*Store[string, []byte], error) {
 
 // StoreOfBound rebinds an already-bound StateStore under typed codecs
 // — no wire call; nil arguments default to CodecFor.
-func StoreOfBound[K comparable, V any](
+func StoreOfBound[K SimpleKey, V any](
 	store *StateStore, keyCodec Codec[K], valueCodec Codec[V],
 ) *Store[K, V] {
 	if keyCodec == nil {
 		keyCodec = CodecFor[K]()
+	} else if err := requireSimpleKeyCodec(keyCodec); err != nil {
+		panic(err)
 	}
 	if valueCodec == nil {
 		valueCodec = CodecFor[V]()
@@ -97,7 +99,7 @@ func StoreOfBound[K comparable, V any](
 
 // RebindStore rebinds the same store under different codecs — no wire
 // call: RebindStore(profiles, StringCodec(), BytesCodec()) reads raw.
-func RebindStore[K comparable, V any, K2 comparable, V2 any](
+func RebindStore[K SimpleKey, V any, K2 SimpleKey, V2 any](
 	s *Store[K, V], keyCodec Codec[K2], valueCodec Codec[V2],
 ) *Store[K2, V2] {
 	return StoreOfBound[K2, V2](s.store, keyCodec, valueCodec)

@@ -53,6 +53,15 @@ raw := whitewater.RebindStore(profiles, whitewater.StringCodec(),
     whitewater.BytesCodec())
 ```
 
+**Simple primary keys only:** StateStore lookups (`Get`, `Put`, `Delete`,
+`Iterate`) match on exact wire bytes, so primary keys are constrained at
+compile time by `SimpleKey` (`string`, `[]byte`, `int`, `int64`, `int32`,
+`uint`, `uint64`, `uint32`, or `bool`) with a built-in simple-key codec
+(`StringCodec`, `BytesCodec`, `Int64Codec`, `Int32Codec`, `Uint64Codec`,
+`Uint32Codec`, `IntCodec`, `UintCodec`, `BoolCodec`). Structs and
+`JSONCodec`/`FuncCodec` are refused as StateStore primary keys (struct
+keys remain supported on **Feed** keys).
+
 `domain.Store(relative)` binds the default `Store[string, []byte]`; the
 byte-level `domain.StateStore(relative)` facade below remains for raw
 access and declaration.

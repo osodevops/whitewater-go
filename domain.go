@@ -990,9 +990,14 @@ func StoreForDomain[V any](domain *Domain, relative string) (*Store[string, V], 
 }
 
 // StoreOfDomain binds a Store inside domain under explicit codecs.
-func StoreOfDomain[K comparable, V any](
+func StoreOfDomain[K SimpleKey, V any](
 	domain *Domain, relative string, keyCodec Codec[K], valueCodec Codec[V],
 ) (*Store[K, V], error) {
+	if keyCodec != nil {
+		if err := requireSimpleKeyCodec(keyCodec); err != nil {
+			return nil, err
+		}
+	}
 	bound, err := domain.StateStore(relative)
 	if err != nil {
 		return nil, err

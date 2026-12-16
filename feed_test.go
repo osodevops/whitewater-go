@@ -171,7 +171,7 @@ func typedFeedOf[K comparable, V any](
 
 // typedStoreOf binds a Store under explicit codecs through the Domain
 // that owns name.
-func typedStoreOf[K comparable, V any](
+func typedStoreOf[K SimpleKey, V any](
 	c *Client, name string, keyCodec Codec[K], valueCodec Codec[V],
 ) (*Store[K, V], error) {
 	dot := strings.IndexByte(name, '.')
@@ -718,3 +718,47 @@ func TestStoreEncodeFailureSurfaces(t *testing.T) {
 }
 
 var errTestCodec = errors.New("codec blew up")
+
+func TestStateStoreRejectsNonSimpleKeyCodecsAndAllowsSimpleKeysAndFeedObjectKeys(t *testing.T) {
+	type ObjectKey struct {
+		Tenant string `json:"tenant"`
+		ID     int64  `json:"id"`
+	}
+	type Order struct {
+		Total int `json:"total"`
+	}
+	client := NewClient("", []string{"http://127.0.0.1:1"}, time.Second)
+	accounts, err := client.Domain("accounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := StoreOfDomain(accounts, "employees", JSONCodec[string](), JSONCodec[Order]()); err == nil {
+		t.Fatal("expected JSONCodec key to be rejected on StateStore")
+	}
+	custom := FuncCodec(func(s string) ([]byte, error) { return []byte(s), nil }, func(b []byte) (string, error) { return string(b), nil })
+	if _, err := StoreOfDomain(accounts, "employees", custom, JSONCodec[Order]()); err == nil {
+		t.Fatal("expected FuncCodec key to be rejected on StateStore")
+	}
+	for _, tc := range []error{
+		func() error {
+			_, e := StoreOfDomain(accounts, "employees", StringCodec(), JSONCodec[Order]())
+			return e
+		}(),
+		func() error { _, e := StoreOfDomain(accounts, "employees", BytesCodec(), JSONCodec[Order]()); return e }(),
+		func() error { _, e := StoreOfDomain(accounts, "employees", Int64Codec(), JSONCodec[Order]()); return e }(),
+		func() error { _, e := StoreOfDomain(accounts, "employees", BoolCodec(), JSONCodec[Order]()); return e }(),
+	} {
+		if tc != nil {
+			t.Fatal(tc)
+		}
+	}
+	enc, _ := Int64Codec().Encode(-42)
+	if dec, err := Int64Codec().Decode(enc); err != nil || dec != -42 {
+		t.Fatalf("int64 roundtrip failed: %v %v", dec, err)
+	}
+	// Feeds continue to allow struct/object keys
+	if _, err := FeedOfDomain(accounts, "events", JSONCodec[ObjectKey](), JSONCodec[Order]()); err != nil {
+		t.Fatalf("expected Feed to allow struct key: %v", err)
+	}
+}
