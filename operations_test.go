@@ -368,3 +368,41 @@ func TestQueryIndexRejectsUnsupportedValueTypes(t *testing.T) {
 		t.Fatal("float values must be refused — the wire carries exact types")
 	}
 }
+
+func TestHistoryPolicyLegalHoldAndEraseFeedCommands(t *testing.T) {
+	tier := uint64(1_800_000_000_000)
+	exp := uint64(604_800_000_000_000)
+	maxB := uint64(50_000_000_000)
+	reason := "litigation-2026"
+
+	c1 := SetHistoryPolicyOnDomain("orders", HistoryPolicySpec{TierAfterNs: &tier, ExpireAfterNs: &exp, MaxRetainedBytes: &maxB})
+	if c1["command"] != "set_history_policy" || c1["scope"].(map[string]any)["kind"] != "domain" {
+		t.Fatalf("unexpected domain history policy command: %#v", c1)
+	}
+	if c1["policy"].(map[string]any)["expire_after_ns"] != exp {
+		t.Fatalf("expected expire_after_ns=%d, got %#v", exp, c1["policy"])
+	}
+	c2 := SetHistoryPolicyOnFeed("orders.events", HistoryPolicySpec{ExpireAfterNs: &exp})
+	if c2["scope"].(map[string]any)["kind"] != "feed" {
+		t.Fatalf("unexpected feed scope: %#v", c2)
+	}
+	if ClearHistoryPolicyOnDomain("orders")["command"] != "clear_history_policy" {
+		t.Fatalf("expected clear_history_policy")
+	}
+	if ClearHistoryPolicyOnFeed("orders.events")["scope"].(map[string]any)["kind"] != "feed" {
+		t.Fatalf("expected feed scope")
+	}
+	lh := SetLegalHold("orders.events", &reason)
+	if lh["command"] != "set_legal_hold" || lh["reason"] != reason {
+		t.Fatalf("unexpected legal hold: %#v", lh)
+	}
+	if DropLegalHold("orders.events")["command"] != "drop_legal_hold" {
+		t.Fatalf("expected drop_legal_hold")
+	}
+	if EraseFeed("orders.pii")["feed"] != "orders.pii" {
+		t.Fatalf("expected erase_feed")
+	}
+	if ShowHistoryPolicies()["kind"] != "history_policies" || ShowLegalHolds()["kind"] != "legal_holds" {
+		t.Fatalf("unexpected show commands")
+	}
+}

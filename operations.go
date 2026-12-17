@@ -478,3 +478,82 @@ func (c *Client) HotKeys(ctx context.Context) ([]HotKey, error) {
 	}
 	return keys, nil
 }
+
+// HistoryPolicySpec declares retention and tiering bounds for a Domain or Feed.
+type HistoryPolicySpec struct {
+	TierAfterNs      *uint64
+	ExpireAfterNs    *uint64
+	MaxRetainedBytes *uint64
+}
+
+func (p HistoryPolicySpec) toWire() map[string]any {
+	out := map[string]any{}
+	if p.TierAfterNs != nil {
+		out["tier_after_ns"] = *p.TierAfterNs
+	}
+	if p.ExpireAfterNs != nil {
+		out["expire_after_ns"] = *p.ExpireAfterNs
+	}
+	if p.MaxRetainedBytes != nil {
+		out["max_retained_bytes"] = *p.MaxRetainedBytes
+	}
+	return out
+}
+
+func SetHistoryPolicyOnDomain(domain string, policy HistoryPolicySpec) map[string]any {
+	return map[string]any{
+		"command": "set_history_policy",
+		"scope":   map[string]any{"kind": "domain", "name": domain},
+		"policy":  policy.toWire(),
+	}
+}
+
+func SetHistoryPolicyOnFeed(feed string, policy HistoryPolicySpec) map[string]any {
+	return map[string]any{
+		"command": "set_history_policy",
+		"scope":   map[string]any{"kind": "feed", "name": feed},
+		"policy":  policy.toWire(),
+	}
+}
+
+func ClearHistoryPolicyOnDomain(domain string) map[string]any {
+	return map[string]any{
+		"command": "clear_history_policy",
+		"scope":   map[string]any{"kind": "domain", "name": domain},
+	}
+}
+
+func ClearHistoryPolicyOnFeed(feed string) map[string]any {
+	return map[string]any{
+		"command": "clear_history_policy",
+		"scope":   map[string]any{"kind": "feed", "name": feed},
+	}
+}
+
+func SetLegalHold(feed string, reason *string) map[string]any {
+	var r any
+	if reason != nil {
+		r = *reason
+	}
+	return map[string]any{
+		"command": "set_legal_hold",
+		"feed":    feed,
+		"reason":  r,
+	}
+}
+
+func DropLegalHold(feed string) map[string]any {
+	return map[string]any{"command": "drop_legal_hold", "feed": feed}
+}
+
+func EraseFeed(feed string) map[string]any {
+	return map[string]any{"command": "erase_feed", "feed": feed}
+}
+
+func ShowHistoryPolicies() map[string]any {
+	return map[string]any{"command": "show", "kind": "history_policies"}
+}
+
+func ShowLegalHolds() map[string]any {
+	return map[string]any{"command": "show", "kind": "legal_holds"}
+}
