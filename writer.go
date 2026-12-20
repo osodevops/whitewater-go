@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -127,7 +125,6 @@ func (w *WriterSessionClient) applyRouteJSON(raw json.RawMessage) {
 	if !ok || len(arr) == 0 {
 		return
 	}
-	eps := w.transport.endpoints
 	entries := make([]writerRouteEntry, 0, len(arr))
 	for _, item := range arr {
 		node, ok := item.(map[string]any)
@@ -142,18 +139,9 @@ func (w *WriterSessionClient) applyRouteJSON(raw json.RawMessage) {
 				endPtr = &b
 			}
 		}
-		owner := stringField(node, "owner")
-		ownerBase := ""
-		for i, ep := range eps {
-			num := strconv.Itoa(i + 1)
-			if strings.HasSuffix(owner, "node"+num) || strings.HasSuffix(owner, "-"+num) {
-				ownerBase = ep
-				break
-			}
-		}
-		if ownerBase == "" && len(eps) > 0 {
-			ownerBase = eps[0]
-		}
+		// An owner no configured endpoint reports stays "" — the batch goes
+		// to any Node, which forwards. Names are never guessed.
+		ownerBase := w.transport.endpointForNode(stringField(node, "owner"))
 		entries = append(entries, writerRouteEntry{endExclusive: endPtr, ownerBase: ownerBase})
 	}
 	state := w.ensureRouteState()

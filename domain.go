@@ -1085,7 +1085,7 @@ func NewReaderBuilder[K comparable, V any](
 ) *ReaderBuilder[K, V] {
 	return &ReaderBuilder[K, V]{
 		client: client, domain: domain, feed: feed,
-		start: StartBeginning(), maxPageSize: 128,
+		start: StartBeginning(), maxPageSize: DefaultMaxPageSize,
 	}
 }
 
@@ -1211,7 +1211,7 @@ func (b *WriterBuilder[K, V]) Open(ctx context.Context) (*FeedWriter[K, V], erro
 		return nil, err
 	}
 	if _, err := b.client.createWriter(ctx, id, b.feed.Name()); err != nil {
-		if !strings.Contains(err.Error(), "exists") {
+		if !IsAlreadyExists(err) {
 			return nil, err
 		}
 	}

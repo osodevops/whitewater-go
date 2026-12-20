@@ -94,7 +94,7 @@ func (c *FeedConsumer[K, V]) StartAt(start ReaderStart) *FeedConsumer[K, V] {
 	return c
 }
 
-// MaxPageSize sets the max records delivered per page (default 128).
+// MaxPageSize sets the max records delivered per page (default DefaultMaxPageSize).
 func (c *FeedConsumer[K, V]) MaxPageSize(maxPageSize int) *FeedConsumer[K, V] {
 	c.maxPageSize = maxPageSize
 	return c

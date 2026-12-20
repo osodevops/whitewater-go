@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -20,6 +21,49 @@ type transport struct {
 	apiKey         string
 	next           atomic.Uint32
 	schemaRegistry *SchemaRegistry
+
+	identityMu       sync.Mutex
+	nodeIdentities   map[string]string // storage_node_id -> configured endpoint
+	identitiesProbed time.Time
+}
+
+const identityReprobe = 30 * time.Second
+
+// endpointForNode returns the configured endpoint whose GET /health reports
+// storageNodeID — how a range owner maps to an address this client can
+// reach — or "" when none does (send anywhere; the Node forwards). Probes
+// lazily, at most once per 30s.
+func (t *transport) endpointForNode(storageNodeID string) string {
+	if storageNodeID == "" {
+		return ""
+	}
+	t.identityMu.Lock()
+	defer t.identityMu.Unlock()
+	if base, ok := t.nodeIdentities[storageNodeID]; ok {
+		return base
+	}
+	if !t.identitiesProbed.IsZero() && time.Since(t.identitiesProbed) < identityReprobe {
+		return ""
+	}
+	if t.nodeIdentities == nil {
+		t.nodeIdentities = map[string]string{}
+	}
+	for _, base := range t.endpoints {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		raw, err := t.roundTripOn(ctx, base, http.MethodGet, "/health", nil)
+		cancel()
+		if err != nil {
+			continue
+		}
+		var health struct {
+			StorageNodeID string `json:"storage_node_id"`
+		}
+		if json.Unmarshal(raw, &health) == nil && health.StorageNodeID != "" {
+			t.nodeIdentities[health.StorageNodeID] = base
+		}
+	}
+	t.identitiesProbed = time.Now()
+	return t.nodeIdentities[storageNodeID]
 }
 
 func newTransport(endpoints []string, apiKey string, timeout time.Duration) *transport {

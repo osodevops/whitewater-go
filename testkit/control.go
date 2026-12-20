@@ -1,6 +1,7 @@
 package testkit
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,12 +15,28 @@ import (
 // the data plane resolves against.
 
 // stmtError is a refused statement/control command.
-type stmtError struct{ msg string }
+type stmtError struct{ msg, code string }
 
 func (e *stmtError) Error() string { return e.msg }
 
 func refusef(format string, args ...any) *stmtError {
 	return &stmtError{msg: fmt.Sprintf(format, args...)}
+}
+
+// existsf mirrors the server's duplicate-create refusal: the
+// "resource.exists" code and its exact message shape.
+func existsf(kind, name string) *stmtError {
+	return &stmtError{msg: fmt.Sprintf("resource already exists: %s %s", kind, name), code: "resource.exists"}
+}
+
+// refuseStmt writes a refused statement with its code ("refused" when unset).
+func refuseStmt(w http.ResponseWriter, err error) {
+	code := "refused"
+	var statement *stmtError
+	if errors.As(err, &statement) && statement.code != "" {
+		code = statement.code
+	}
+	writeError(w, http.StatusBadRequest, code, "%v", err)
 }
 
 // wcl handles POST /v1/admin/wcl: split the script on top-level
@@ -43,7 +60,7 @@ func (r *Riverbed) wcl(w http.ResponseWriter, body map[string]any) {
 	for _, statement := range statements {
 		result, serr := r.execStatement(statement)
 		if serr != nil {
-			refused(w, "%v", serr)
+			refuseStmt(w, serr)
 			return
 		}
 		results = append(results, result)
@@ -78,7 +95,7 @@ func (r *Riverbed) commands(w http.ResponseWriter, body map[string]any) {
 		}
 		data, serr := r.execCommand(command)
 		if serr != nil {
-			refused(w, "%v", serr)
+			refuseStmt(w, serr)
 			return
 		}
 		results = append(results, map[string]any{
@@ -203,7 +220,7 @@ func (r *Riverbed) wclCreate(
 	case "DOMAIN":
 		name := fields[2]
 		if r.domains[name] {
-			return nil, refusef("domain %q already exists", name)
+			return nil, existsf("Domain", name)
 		}
 		r.domains[name] = true
 		return result(map[string]any{"name": name}), nil
@@ -252,7 +269,7 @@ func (r *Riverbed) wclCreate(
 	case "ROLE":
 		name := fields[2]
 		if r.roles[name] {
-			return nil, refusef("role %q already exists", name)
+			return nil, existsf("Role", name)
 		}
 		r.roles[name] = true
 		return result(map[string]any{"name": name}), nil
@@ -386,7 +403,7 @@ func firstAfterEventTime(feed *fakeFeed, nanos int64) int {
 
 func (r *Riverbed) declareFeed(name string) (*fakeFeed, error) {
 	if feed := r.feeds[name]; feed != nil {
-		return nil, refusef("feed %q already exists", name)
+		return nil, existsf("Feed", name)
 	}
 	feed := &fakeFeed{
 		id: newUUID(), name: name,
@@ -403,7 +420,7 @@ func (r *Riverbed) declareFeed(name string) (*fakeFeed, error) {
 
 func (r *Riverbed) declareWriter(name, feed string) (*fakeWriter, error) {
 	if r.writers[name] != nil {
-		return nil, refusef("writer %q already exists", name)
+		return nil, existsf("Writer", name)
 	}
 	if r.feeds[feed] == nil {
 		return nil, refusef("feed %q not found", feed)
@@ -415,7 +432,7 @@ func (r *Riverbed) declareWriter(name, feed string) (*fakeWriter, error) {
 
 func (r *Riverbed) declareReader(name, feed string, start int) (*fakeReader, error) {
 	if r.readers[name] != nil {
-		return nil, refusef("reader %q already exists", name)
+		return nil, existsf("Reader", name)
 	}
 	if r.feeds[feed] == nil {
 		return nil, refusef("feed %q not found", feed)
@@ -429,7 +446,7 @@ func (r *Riverbed) declareSubscription(
 	name, feed string, start int,
 ) (*fakeSubscription, error) {
 	if r.subscriptions[name] != nil {
-		return nil, refusef("subscription %q already exists", name)
+		return nil, existsf("Subscription", name)
 	}
 	if r.feeds[feed] == nil {
 		return nil, refusef("feed %q not found", feed)
@@ -446,7 +463,7 @@ func (r *Riverbed) declareStore(
 		return nil, refusef("state store %q was dropped", name)
 	}
 	if r.stores[name] != nil {
-		return nil, refusef("state store %q already exists", name)
+		return nil, existsf("StateStore", name)
 	}
 	store := &fakeStore{
 		id: newUUID(), name: name, manual: manual, namedKeys: named,
@@ -720,7 +737,7 @@ func (r *Riverbed) execCommand(command map[string]any) (any, error) {
 	case "define_pipe":
 		name := strOf(command, "name")
 		if r.pipes[name] != nil {
-			return nil, refusef("pipe %q already exists", name)
+			return nil, existsf("Pipe", name)
 		}
 		r.pipes[name] = &fakePipe{
 			name:         name,

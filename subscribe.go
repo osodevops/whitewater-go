@@ -3,14 +3,13 @@ package whitewater
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"time"
 )
 
 const (
 	loadPageSize      = 512
-	subscribeCapacity = 128
+	subscribeCapacity = DefaultMaxPageSize
 
 	emptyPollDelay = 250 * time.Millisecond
 	retryDelay     = time.Second
@@ -220,7 +219,7 @@ func (c *Client) ensureReader(
 	start ReaderStart,
 ) error {
 	if _, err := c.createReader(ctx, name, feed, start); err != nil {
-		if !strings.Contains(err.Error(), "exists") {
+		if !IsAlreadyExists(err) {
 			return err
 		}
 	}

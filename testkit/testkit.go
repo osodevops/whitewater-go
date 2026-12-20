@@ -242,11 +242,12 @@ func (r *Riverbed) serve(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/health":
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":   "ok",
-			"version":  "testkit-1.0.0",
-			"node_id":  "testkit-node-1",
-			"members":  1,
-			"protocol": map[string]any{"major": 1, "minor": 0},
+			"status":          "ok",
+			"version":         "testkit-1.0.0",
+			"node_id":         "testkit-node-1",
+			"storage_node_id": "testkit-node-1",
+			"members":         1,
+			"protocol":        map[string]any{"major": 1, "minor": 0},
 			"limits": map[string]any{
 				"max_frame_bytes":                     67108864,
 				"max_committed_read_bytes":            67108864,

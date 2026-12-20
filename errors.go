@@ -3,6 +3,7 @@ package whitewater
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ErrorKind classifies a Riverbed failure for retry policy.
@@ -35,6 +36,21 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+}
+
+// IsAlreadyExists reports whether err is a create refused because the
+// resource is already declared (code "resource.exists"). Servers that
+// predate the code sent only the message, so a code-less error falls back
+// to the server's exact refusal prefix — never a loose text match.
+func IsAlreadyExists(err error) bool {
+	var wire *Error
+	if !errors.As(err, &wire) {
+		return false
+	}
+	if wire.Code != "" {
+		return wire.Code == "resource.exists"
+	}
+	return strings.Contains(wire.Message, "resource already exists: ")
 }
 
 func (e *Error) Error() string {

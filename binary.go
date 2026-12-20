@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
-	"math"
 	"net/http"
 )
 
@@ -177,7 +177,167 @@ func (w *WriterSessionClient) SendEncodedBatchOn(ctx context.Context, targetEndp
 	return 0, fmt.Errorf("unexpected FSB1 response")
 }
 
-// FetchBinaryPage fetches a binary FSR2 page and returns (count, payloadBytes, nextCursor, error).
+// DefaultMaxPageSize is the default records per page for consumers,
+// subscriptions and Reader builders. Each page costs a durable progress
+// commit, so small pages cap throughput; smaller pages only narrow replay
+// after a crash.
+const DefaultMaxPageSize = 1000
+
+const (
+	maxPageRecords = 65_536
+	maxFrameBytes  = 64 * 1024 * 1024
+)
+
+var errCorruptPage = errors.New("whitewater: binary fetch page corrupt")
+
+func corruptPage(detail string) error { return fmt.Errorf("%w: %s", errCorruptPage, detail) }
+
+// scanFrameRecords walks count records (u32le cursor_len + cursor + u32le
+// frame_len + stored frame), CRC-checks every frame and decodes FSR1, FSR2
+// and LZ4 FSR3 bodies far enough to sum payload bytes. Returns the bytes
+// consumed; corruption fails closed instead of panicking or guessing.
+func scanFrameRecords(tail []byte, count int) (int64, int, error) {
+	pos := 0
+	var total int64
+	for i := 0; i < count; i++ {
+		if len(tail)-pos < 4 {
+			return 0, 0, corruptPage("truncated cursor length")
+		}
+		curLen := int(binary.LittleEndian.Uint32(tail[pos:]))
+		pos += 4
+		if curLen < 0 || curLen > len(tail)-pos-4 {
+			return 0, 0, corruptPage("cursor length out of bounds")
+		}
+		pos += curLen
+		frameLen := int(binary.LittleEndian.Uint32(tail[pos:]))
+		pos += 4
+		if frameLen < 8 || frameLen > len(tail)-pos {
+			return 0, 0, corruptPage("frame length out of bounds")
+		}
+		n, err := framePayloadLen(tail[pos : pos+frameLen])
+		if err != nil {
+			return 0, 0, err
+		}
+		total += int64(n)
+		pos += frameLen
+	}
+	return total, pos, nil
+}
+
+// framePayloadLen validates one stored frame (u32be body_len + body +
+// u32be crc32(body)) and returns its payload length.
+func framePayloadLen(frame []byte) (int, error) {
+	bodyLen := int(binary.BigEndian.Uint32(frame))
+	if bodyLen < 4 || bodyLen > maxFrameBytes || bodyLen != len(frame)-8 {
+		return 0, corruptPage("frame length mismatch")
+	}
+	body := frame[4 : 4+bodyLen]
+	if crc32.ChecksumIEEE(body) != binary.BigEndian.Uint32(frame[4+bodyLen:]) {
+		return 0, corruptPage("frame checksum mismatch")
+	}
+	switch string(body[:4]) {
+	case "FSR3":
+		if len(body) < 8 {
+			return 0, corruptPage("truncated lz4 envelope")
+		}
+		decodedLen := int(binary.BigEndian.Uint32(body[4:]))
+		if decodedLen < 4 || decodedLen > maxFrameBytes {
+			return 0, corruptPage("lz4 decoded length out of bounds")
+		}
+		decoded := make([]byte, decodedLen)
+		produced, err := lz4BlockDecompress(body[8:], decoded)
+		if err != nil {
+			return 0, err
+		}
+		if produced != decodedLen || string(decoded[:4]) != "FSR2" {
+			return 0, corruptPage("lz4 payload is not a record frame")
+		}
+		return bodyPayloadLen(decoded, 60)
+	case "FSR2":
+		return bodyPayloadLen(body, 60)
+	case "FSR1":
+		return bodyPayloadLen(body, 52)
+	default:
+		return 0, corruptPage("unknown frame magic")
+	}
+}
+
+// bodyPayloadLen reads key/payload lengths at keyLenAt and checks they fit.
+func bodyPayloadLen(body []byte, keyLenAt int) (int, error) {
+	if len(body) < keyLenAt+10 {
+		return 0, corruptPage("truncated frame header")
+	}
+	keyLen := int(binary.BigEndian.Uint32(body[keyLenAt:]))
+	valueLen := int(binary.BigEndian.Uint32(body[keyLenAt+4:]))
+	if keyLen < 0 || valueLen < 0 || keyLen+valueLen > len(body)-keyLenAt-10 {
+		return 0, corruptPage("key/payload length out of bounds")
+	}
+	return valueLen, nil
+}
+
+// lz4BlockDecompress decodes one LZ4 block into dst, returning bytes produced.
+func lz4BlockDecompress(src, dst []byte) (int, error) {
+	sp, dp := 0, 0
+	readLen := func(n int) (int, error) {
+		for {
+			if sp >= len(src) {
+				return 0, corruptPage("truncated lz4 length")
+			}
+			b := int(src[sp])
+			sp++
+			n += b
+			if b != 255 {
+				return n, nil
+			}
+		}
+	}
+	for sp < len(src) {
+		token := int(src[sp])
+		sp++
+		literals := token >> 4
+		var err error
+		if literals == 15 {
+			if literals, err = readLen(literals); err != nil {
+				return 0, err
+			}
+		}
+		if literals > len(src)-sp || literals > len(dst)-dp {
+			return 0, corruptPage("lz4 literal run out of bounds")
+		}
+		copy(dst[dp:], src[sp:sp+literals])
+		sp += literals
+		dp += literals
+		if sp >= len(src) {
+			break
+		}
+		if len(src)-sp < 2 {
+			return 0, corruptPage("truncated lz4 offset")
+		}
+		offset := int(src[sp]) | int(src[sp+1])<<8
+		sp += 2
+		if offset == 0 || offset > dp {
+			return 0, corruptPage("lz4 match offset out of bounds")
+		}
+		matchLen := token & 0x0F
+		if matchLen == 15 {
+			if matchLen, err = readLen(matchLen); err != nil {
+				return 0, err
+			}
+		}
+		matchLen += 4
+		if matchLen > len(dst)-dp {
+			return 0, corruptPage("lz4 match out of bounds")
+		}
+		for i := 0; i < matchLen; i++ {
+			dst[dp] = dst[dp-offset]
+			dp++
+		}
+	}
+	return dp, nil
+}
+
+// FetchBinaryPage fetches a binary page and returns (count, payloadBytes,
+// nextCursor, error). Every frame is CRC-checked and bounds-checked.
 func (c *Client) FetchBinaryPage(ctx context.Context, feed string, after string, limit int) (int, int64, string, error) {
 	body := map[string]any{"feed": feed, "limit": limit}
 	if after != "" {
@@ -203,27 +363,28 @@ func (c *Client) FetchBinaryPage(ctx context.Context, feed string, after string,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, 0, "", fmt.Errorf("fetch http %d", resp.StatusCode)
 	}
+	return parseBinaryPage(raw)
+}
+
+// parseBinaryPage validates a whole binary fetch page.
+func parseBinaryPage(raw []byte) (int, int64, string, error) {
 	if len(raw) < 8 {
-		return 0, 0, "", nil
+		return 0, 0, "", corruptPage("truncated page header")
 	}
 	count := int(binary.LittleEndian.Uint32(raw[0:4]))
 	nextLen := int(binary.LittleEndian.Uint32(raw[4:8]))
-	pos := 8
-	nextCur := string(raw[pos : pos+nextLen])
-	pos += nextLen
-	var totalBytes int64
-	for i := 0; i < count; i++ {
-		curLen := int(binary.LittleEndian.Uint32(raw[pos : pos+4]))
-		pos += 4 + curLen
-		frameLen := int(binary.LittleEndian.Uint32(raw[pos : pos+4]))
-		pos += 4
-		// FSR2 header: 4 bodyLen + 4 magic + 16 msgId + 16 prodId + 8 seq + 8 eventNs + 8 ingestNs + 4 keyLen + 4 valLen
-		valLen := int(binary.BigEndian.Uint32(raw[pos+68 : pos+72]))
-		totalBytes += int64(valLen)
-		pos += frameLen
+	if count < 0 || count > maxPageRecords || nextLen < 0 || nextLen > len(raw)-8 {
+		return 0, 0, "", corruptPage("page header out of bounds")
 	}
-	_ = math.Float64frombits(0)
-	return count, totalBytes, nextCur, nil
+	nextCur := string(raw[8 : 8+nextLen])
+	total, used, err := scanFrameRecords(raw[8+nextLen:], count)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if 8+nextLen+used != len(raw) {
+		return 0, 0, "", corruptPage("trailing bytes in page")
+	}
+	return count, total, nextCur, nil
 }
 
 // BindWriterFeed associates a Writer with a Feed in the client's SchemaRegistry.
@@ -320,18 +481,14 @@ func (c *Client) StartBinaryPageStream(ctx context.Context, feed string, after s
 		if err != nil {
 			return 0, err
 		}
-		pos := 0
-		var totalBytes int64
-		for i := 0; i < count; i++ {
-			curLen := int(binary.LittleEndian.Uint32(tail[pos : pos+4]))
-			pos += 4 + curLen
-			frameLen := int(binary.LittleEndian.Uint32(tail[pos : pos+4]))
-			pos += 4
-			valLen := int(binary.BigEndian.Uint32(tail[pos+68 : pos+72]))
-			totalBytes += int64(valLen)
-			pos += frameLen
+		total, used, err := scanFrameRecords(tail, count)
+		if err != nil {
+			return 0, err
 		}
-		return totalBytes, nil
+		if used != len(tail) {
+			return 0, corruptPage("trailing bytes in page")
+		}
+		return total, nil
 	}
 	return count, nextCur, drain, nil
 }

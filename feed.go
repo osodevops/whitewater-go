@@ -408,7 +408,7 @@ func (f *Feed[K, V]) Load(
 func (f *Feed[K, V]) Writer(ctx context.Context, writerName string) (*FeedWriter[K, V], error) {
 	writerName = f.scope(writerName)
 	if _, err := f.client.createWriter(ctx, writerName, f.name); err != nil {
-		if !strings.Contains(err.Error(), "exists") {
+		if !IsAlreadyExists(err) {
 			return nil, err
 		}
 	}
