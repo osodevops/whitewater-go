@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,15 +46,17 @@ type Riverbed struct {
 	epochs   int64
 	cursors  int64
 
-	domains       map[string]bool
-	feeds         map[string]*fakeFeed
-	writers       map[string]*fakeWriter
-	readers       map[string]*fakeReader
-	subscriptions map[string]*fakeSubscription
-	stores        map[string]*fakeStore
-	tombstones    map[string]bool // dropped store names refuse everything
-	pipes         map[string]*fakePipe
-	roles         map[string]bool
+	domains             map[string]bool
+	feeds               map[string]*fakeFeed
+	writers             map[string]*fakeWriter
+	readers             map[string]*fakeReader
+	subscriptions       map[string]*fakeSubscription
+	stores              map[string]*fakeStore
+	tombstones          map[string]bool // dropped store names refuse everything
+	pipes               map[string]*fakePipe
+	roles               map[string]bool
+	routeEpoch          uint64
+	binaryAppendBatches int
 }
 
 // NewRiverbed starts a fake Riverbed on a loopback httptest.Server and
@@ -93,6 +96,18 @@ func (r *Riverbed) Close() {
 	if r.server != nil {
 		r.server.Close()
 	}
+}
+
+func (r *Riverbed) SetRouteEpoch(epoch uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.routeEpoch = epoch
+}
+
+func (r *Riverbed) BinaryAppendBatches() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.binaryAppendBatches
 }
 
 // ---------------------------------------------------------------------------
@@ -263,8 +278,24 @@ func (r *Riverbed) serve(w http.ResponseWriter, req *http.Request) {
 		r.commands(w, body)
 	case req.URL.Path == "/v1/writers/append":
 		r.writerAppend(w, body)
+	case req.URL.Path == "/v1/writers/routes":
+		epoch := r.routeEpoch
+		if epoch == 0 {
+			epoch = 1
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"route_epoch": epoch,
+			"range_routes": []any{
+				map[string]any{"range_id": "r1", "owner": "testkit-node-1", "end_exclusive": nil},
+			},
+		})
 	case req.URL.Path == "/v1/writers/append-batch":
-		r.writerAppendBatch(w, body)
+		isBinary := strings.HasPrefix(req.Header.Get("Content-Type"), whitewater.FramesMediaType)
+		if isBinary {
+			r.binaryAppendBatches++
+		}
+		wantsBinary := strings.Contains(req.Header.Get("Accept"), whitewater.FramesMediaType)
+		r.writerAppendBatchWithFormat(w, body, wantsBinary)
 	case req.URL.Path == "/v1/feeds/append":
 		r.feedAppend(w, body)
 	case req.Method == http.MethodGet && req.URL.Path == "/v1/feeds/records":
@@ -308,6 +339,9 @@ func requestBody(req *http.Request) (map[string]any, error) {
 	}
 	if len(raw) == 0 {
 		return out, nil
+	}
+	if strings.HasPrefix(req.Header.Get("Content-Type"), whitewater.FramesMediaType) {
+		return whitewater.DecodeAppendFramePageToMap(raw)
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err

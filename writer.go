@@ -37,6 +37,7 @@ type WriterSessionClient struct {
 	writer       string
 	sessionEpoch int64
 	compression  bool
+	jsonAppends  bool
 	routes       *writerRouteState
 }
 
@@ -44,6 +45,16 @@ func (w *WriterSessionClient) UseCompression(enabled bool) *WriterSessionClient 
 	configured := *w
 	configured.compression = enabled
 	return &configured
+}
+
+func (w *WriterSessionClient) UseBinary(enabled bool) *WriterSessionClient {
+	configured := *w
+	configured.jsonAppends = !enabled
+	return &configured
+}
+
+func (w *WriterSessionClient) UseJSON(enabled bool) *WriterSessionClient {
+	return w.UseBinary(!enabled)
 }
 
 // Append issues one idempotent append; the same RequestID dedups.
@@ -218,16 +229,52 @@ func (w *WriterSessionClient) AppendBatch(
 func (w *WriterSessionClient) sendSubBatch(
 	ctx context.Context, target string, records []AppendInput, cachedEpoch uint64,
 ) (AppendBatchResult, error) {
-	wire := make([]map[string]any, 0, len(records))
-	for _, input := range records {
+	prepared := make([]AppendInput, len(records))
+	for i, input := range records {
 		if err := w.validateWrite(ctx, input.Key, input.Payload); err != nil {
 			return AppendBatchResult{}, err
 		}
-		requestID := input.RequestID
-		if requestID == "" {
-			requestID = newUUID()
+		if input.RequestID == "" {
+			input.RequestID = newUUID()
 		}
-		body := encodeAppendRequest(requestID, w.writer, w.sessionEpoch,
+		prepared[i] = input
+	}
+	if !w.jsonAppends {
+		if page, encErr := EncodeAppendFramePage(w.writer, w.sessionEpoch, w.compression, prepared); encErr == nil {
+			var err error
+			var raw []byte
+			var routeEpoch uint64
+			if target != "" {
+				raw, _, routeEpoch, err = w.transport.postFramesOn(ctx, target, "/v1/writers/append-batch", page)
+				if err != nil && IsUnavailable(err) {
+					raw, _, routeEpoch, err = w.transport.postFramesOn(ctx, "", "/v1/writers/append-batch", page)
+				}
+			} else {
+				raw, _, routeEpoch, err = w.transport.postFramesOn(ctx, "", "/v1/writers/append-batch", page)
+			}
+			if err != nil {
+				return AppendBatchResult{}, err
+			}
+			if len(raw) >= 4 && string(raw[:4]) == "FSB1" {
+				res, err := DecodeBatchResponseFrames(raw, routeEpoch)
+				if err != nil {
+					return AppendBatchResult{}, err
+				}
+				if res.Feedback.RouteEpoch > 0 && cachedEpoch > 0 && res.Feedback.RouteEpoch != cachedEpoch {
+					_, _ = w.RefreshRoutes(ctx)
+				}
+				return res, nil
+			}
+			body, err := decodeBody(json.RawMessage(raw))
+			if err != nil {
+				return AppendBatchResult{}, err
+			}
+			return w.decodeBatchJSONBody(ctx, body, cachedEpoch, routeEpoch), nil
+		}
+	}
+	wire := make([]map[string]any, 0, len(prepared))
+	for _, input := range prepared {
+		body := encodeAppendRequest(input.RequestID, w.writer, w.sessionEpoch,
 			input.Key, input.Payload, input.EventTimeNs, input.Metadata)
 		if w.compression {
 			body["use_compression"] = true
@@ -252,6 +299,12 @@ func (w *WriterSessionClient) sendSubBatch(
 	if err != nil {
 		return AppendBatchResult{}, err
 	}
+	return w.decodeBatchJSONBody(ctx, body, cachedEpoch, 0), nil
+}
+
+func (w *WriterSessionClient) decodeBatchJSONBody(
+	ctx context.Context, body map[string]any, cachedEpoch, headerRouteEpoch uint64,
+) AppendBatchResult {
 	var results []AppendResult
 	if array, ok := body["results"].([]any); ok {
 		for _, item := range array {
@@ -262,8 +315,11 @@ func (w *WriterSessionClient) sendSubBatch(
 	}
 	feedbackMap, _ := body["feedback"].(map[string]any)
 	fb := decodeFeedback(feedbackMap)
+	if fb.RouteEpoch == 0 && headerRouteEpoch > 0 {
+		fb.RouteEpoch = headerRouteEpoch
+	}
 	if fb.RouteEpoch > 0 && cachedEpoch > 0 && fb.RouteEpoch != cachedEpoch {
 		_, _ = w.RefreshRoutes(ctx)
 	}
-	return AppendBatchResult{Results: results, Feedback: fb}, nil
+	return AppendBatchResult{Results: results, Feedback: fb}
 }

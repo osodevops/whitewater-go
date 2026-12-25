@@ -3,10 +3,13 @@ package whitewater
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,24 +70,42 @@ func (t *transport) endpointForNode(storageNodeID string) string {
 }
 
 func newTransport(endpoints []string, apiKey string, timeout time.Duration) *transport {
+	t, _ := newTransportWithTLSCAPEM(endpoints, apiKey, timeout, nil)
+	return t
+}
+
+func newTransportWithTLSCAPEM(
+	endpoints []string, apiKey string, timeout time.Duration, caPEM []byte,
+) (*transport, error) {
 	trimmed := make([]string, 0, len(endpoints))
 	for _, endpoint := range endpoints {
 		trimmed = append(trimmed, strings.TrimRight(endpoint, "/"))
 	}
+	httpTransport := &http.Transport{
+		MaxIdleConns:        256,
+		MaxIdleConnsPerHost: 128,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	if caPEM != nil {
+		if len(bytes.TrimSpace(caPEM)) == 0 {
+			return nil, fmt.Errorf("TLS CA PEM must not be empty")
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("TLS CA PEM contains no valid X.509 certificates")
+		}
+		httpTransport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
 	t := &transport{
 		endpoints: trimmed,
 		apiKey:    apiKey,
-		client: &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				MaxIdleConns:        256,
-				MaxIdleConnsPerHost: 128,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		},
+		client:    &http.Client{Timeout: timeout, Transport: httpTransport},
 	}
 	t.schemaRegistry = newSchemaRegistry(t)
-	return t
+	return t, nil
 }
 
 func (t *transport) endpoint() string {
@@ -152,4 +173,42 @@ func (t *transport) roundTripOn(
 		_ = json.Unmarshal(raw, &object)
 	}
 	return nil, mapError(response.StatusCode, object)
+}
+
+func (t *transport) postFramesOn(
+	ctx context.Context, base, path string, frameBody []byte,
+) ([]byte, string, uint64, error) {
+	if base == "" {
+		base = t.endpoint()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(frameBody))
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("build request: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+t.apiKey)
+	request.Header.Set("Content-Type", FramesMediaType)
+	request.Header.Set("Accept", FramesMediaType)
+	response, err := t.client.Do(request)
+	if err != nil {
+		return nil, "", 0, errorOf(KindUnavailable, 0, "", "Node unreachable: "+err.Error())
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, "", 0, errorOf(KindUnavailable, 0, "", "response read failed: "+err.Error())
+	}
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		var routeEpoch uint64
+		if hdr := strings.TrimSpace(response.Header.Get("X-Whitewater-Route-Epoch")); hdr != "" {
+			if parsed, parseErr := strconv.ParseUint(hdr, 10, 64); parseErr == nil {
+				routeEpoch = parsed
+			}
+		}
+		return raw, response.Header.Get("Content-Type"), routeEpoch, nil
+	}
+	var object map[string]any
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &object)
+	}
+	return nil, "", 0, mapError(response.StatusCode, object)
 }

@@ -77,7 +77,12 @@ func (s *feedStub) handler() http.HandlerFunc {
 					break
 				}
 			}
-			_ = json.Unmarshal(raw, &body)
+			if r.Header.Get("Content-Type") == FramesMediaType {
+				decoded, _ := DecodeAppendFramePageToMap(raw)
+				body = decoded
+			} else {
+				_ = json.Unmarshal(raw, &body)
+			}
 		}
 		s.mu.Lock()
 		s.calls = append(s.calls, r.Method+" "+r.URL.Path)

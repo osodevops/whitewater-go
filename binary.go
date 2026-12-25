@@ -3,13 +3,19 @@ package whitewater
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"net/http"
+	"sort"
+	"strconv"
+	"strings"
 )
 
 var blake3IV = [8]uint32{
@@ -491,4 +497,235 @@ func (c *Client) StartBinaryPageStream(ctx context.Context, feed string, after s
 		return total, nil
 	}
 	return count, nextCur, drain, nil
+}
+
+// FramesMediaType is the binary wire media type for FSA1 append requests,
+// FSB1 batch responses, and binary fetch pages.
+const FramesMediaType = "application/vnd.whitewater.frames"
+
+func parseUUIDBytes(s string) ([16]byte, error) {
+	var out [16]byte
+	cleaned := strings.ReplaceAll(s, "-", "")
+	if len(cleaned) != 32 {
+		return out, fmt.Errorf("invalid uuid %q", s)
+	}
+	b, err := hex.DecodeString(cleaned)
+	if err != nil || len(b) != 16 {
+		return out, fmt.Errorf("invalid uuid %q", s)
+	}
+	copy(out[:], b)
+	return out, nil
+}
+
+func formatUUIDBytes(b []byte) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// EncodeAppendFramePage encodes AppendInput records into an FSA1 binary page.
+func EncodeAppendFramePage(
+	writer string,
+	sessionEpoch int64,
+	compression bool,
+	records []AppendInput,
+) ([]byte, error) {
+	wb := []byte(writer)
+	if len(wb) > 0xffff {
+		return nil, fmt.Errorf("writer name too long: %d", len(wb))
+	}
+	var out bytes.Buffer
+	out.Grow(4 + len(records)*128)
+	var tmp4 [4]byte
+	binary.BigEndian.PutUint32(tmp4[:], uint32(len(records)))
+	out.Write(tmp4[:])
+	for _, r := range records {
+		reqID := r.RequestID
+		if reqID == "" {
+			reqID = newUUID()
+		}
+		uuidBytes, err := parseUUIDBytes(reqID)
+		if err != nil {
+			return nil, err
+		}
+		var body bytes.Buffer
+		body.WriteString("FSA1")
+		_ = binary.Write(&body, binary.BigEndian, uint16(len(wb)))
+		body.Write(wb)
+		body.Write(uuidBytes[:])
+		_ = binary.Write(&body, binary.BigEndian, uint64(sessionEpoch))
+		var flags byte
+		if r.EventTimeNs != nil {
+			flags |= 0x01
+		}
+		if compression {
+			flags |= 0x02
+		}
+		body.WriteByte(flags)
+		if r.EventTimeNs != nil {
+			_ = binary.Write(&body, binary.BigEndian, *r.EventTimeNs)
+		}
+		_ = binary.Write(&body, binary.BigEndian, uint32(len(r.Key)))
+		body.Write(r.Key)
+		_ = binary.Write(&body, binary.BigEndian, uint32(len(r.Payload)))
+		body.Write(r.Payload)
+		metaKeys := make([]string, 0, len(r.Metadata))
+		for k := range r.Metadata {
+			metaKeys = append(metaKeys, k)
+		}
+		sort.Strings(metaKeys)
+		_ = binary.Write(&body, binary.BigEndian, uint16(len(metaKeys)))
+		for _, k := range metaKeys {
+			kb := []byte(k)
+			vb := r.Metadata[k]
+			_ = binary.Write(&body, binary.BigEndian, uint16(len(kb)))
+			_ = binary.Write(&body, binary.BigEndian, uint32(len(vb)))
+			body.Write(kb)
+			body.Write(vb)
+		}
+		raw := body.Bytes()
+		binary.BigEndian.PutUint32(tmp4[:], uint32(len(raw)))
+		out.Write(tmp4[:])
+		out.Write(raw)
+		binary.BigEndian.PutUint32(tmp4[:], crc32.ChecksumIEEE(raw))
+		out.Write(tmp4[:])
+	}
+	return out.Bytes(), nil
+}
+
+// DecodeBatchResponseFrames decodes an FSB1 binary batch append reply.
+func DecodeBatchResponseFrames(body []byte, routeEpoch uint64) (AppendBatchResult, error) {
+	if len(body) < 41 || string(body[0:4]) != "FSB1" {
+		return AppendBatchResult{}, fmt.Errorf("invalid FSB1 batch response")
+	}
+	count := int(binary.BigEndian.Uint32(body[4:8]))
+	fb := ServerFeedback{
+		RecommendedBatchCount: int(binary.BigEndian.Uint32(body[8:12])),
+		RecommendedBatchBytes: int(binary.BigEndian.Uint32(body[12:16])),
+		Pressure:              math.Float64frombits(binary.BigEndian.Uint64(body[16:24])),
+		RetryAfterMs:          int(binary.BigEndian.Uint64(body[24:32])),
+		MaxFrameBytes:         int64(binary.BigEndian.Uint64(body[32:40])),
+		HotKey:                body[40] != 0,
+		RouteEpoch:            routeEpoch,
+	}
+	pos := 41
+	results := make([]AppendResult, 0, count)
+	for i := 0; i < count; i++ {
+		if len(body)-pos < 20 {
+			return AppendBatchResult{}, fmt.Errorf("truncated FSB1 result %d", i)
+		}
+		msgID := formatUUIDBytes(body[pos : pos+16])
+		pos += 16
+		dedup := body[pos] != 0
+		pos++
+		hotKey := body[pos] != 0
+		pos++
+		curLen := int(binary.BigEndian.Uint16(body[pos : pos+2]))
+		pos += 2
+		if len(body)-pos < curLen {
+			return AppendBatchResult{}, fmt.Errorf("truncated FSB1 cursor %d", i)
+		}
+		cursor := Cursor(string(body[pos : pos+curLen]))
+		pos += curLen
+		itemFb := fb
+		itemFb.HotKey = hotKey
+		results = append(results, AppendResult{
+			MessageID:    msgID,
+			Cursor:       cursor,
+			Deduplicated: dedup,
+			Feedback:     itemFb,
+		})
+	}
+	if pos != len(body) {
+		return AppendBatchResult{}, fmt.Errorf("trailing bytes in FSB1 response")
+	}
+	return AppendBatchResult{Results: results, Feedback: fb}, nil
+}
+
+// DecodeAppendFramePageToMap decodes an FSA1 binary page into the JSON map shape.
+func DecodeAppendFramePageToMap(body []byte) (map[string]any, error) {
+	if len(body) < 4 {
+		return nil, fmt.Errorf("truncated FSA1 page")
+	}
+	count := int(binary.BigEndian.Uint32(body[0:4]))
+	pos := 4
+	records := make([]any, 0, count)
+	for i := 0; i < count; i++ {
+		if len(body)-pos < 4 {
+			return nil, fmt.Errorf("truncated FSA1 frame len")
+		}
+		bodyLen := int(binary.BigEndian.Uint32(body[pos : pos+4]))
+		pos += 4
+		if len(body)-pos < bodyLen+4 {
+			return nil, fmt.Errorf("truncated FSA1 frame body")
+		}
+		fb := body[pos : pos+bodyLen]
+		pos += bodyLen
+		crc := binary.BigEndian.Uint32(body[pos : pos+4])
+		pos += 4
+		if crc32.ChecksumIEEE(fb) != crc {
+			return nil, fmt.Errorf("FSA1 checksum mismatch")
+		}
+		p := 0
+		if len(fb) < 4 || string(fb[0:4]) != "FSA1" {
+			return nil, fmt.Errorf("invalid FSA1 magic")
+		}
+		p += 4
+		wLen := int(binary.BigEndian.Uint16(fb[p : p+2]))
+		p += 2
+		writer := string(fb[p : p+wLen])
+		p += wLen
+		reqID := formatUUIDBytes(fb[p : p+16])
+		p += 16
+		epoch := float64(binary.BigEndian.Uint64(fb[p : p+8]))
+		p += 8
+		flags := fb[p]
+		p++
+		rec := map[string]any{
+			"request_id":    reqID,
+			"writer":        writer,
+			"session_epoch": epoch,
+		}
+		if flags&0x01 != 0 {
+			ev := int64(binary.BigEndian.Uint64(fb[p : p+8]))
+			p += 8
+			rec["event_time_ns"] = strconv.FormatInt(ev, 10)
+		}
+		if flags&0x02 != 0 {
+			rec["use_compression"] = true
+		}
+		kLen := int(binary.BigEndian.Uint32(fb[p : p+4]))
+		p += 4
+		keyBytes := fb[p : p+kLen]
+		p += kLen
+		if len(keyBytes) > 0 {
+			rec["key_base64"] = base64.StdEncoding.EncodeToString(keyBytes)
+		}
+		pLen := int(binary.BigEndian.Uint32(fb[p : p+4]))
+		p += 4
+		rec["payload_base64"] = base64.StdEncoding.EncodeToString(fb[p : p+pLen])
+		p += pLen
+		mCount := int(binary.BigEndian.Uint16(fb[p : p+2]))
+		p += 2
+		meta := map[string]any{}
+		for m := 0; m < mCount; m++ {
+			nLen := int(binary.BigEndian.Uint16(fb[p : p+2]))
+			p += 2
+			vLen := int(binary.BigEndian.Uint32(fb[p : p+4]))
+			p += 4
+			name := string(fb[p : p+nLen])
+			p += nLen
+			val := fb[p : p+vLen]
+			p += vLen
+			meta[name] = base64.StdEncoding.EncodeToString(val)
+		}
+		rec["metadata_base64"] = meta
+		if p != len(fb) {
+			return nil, fmt.Errorf("trailing bytes in FSA1 frame")
+		}
+		records = append(records, rec)
+	}
+	if pos != len(body) {
+		return nil, fmt.Errorf("trailing bytes in FSA1 page")
+	}
+	return map[string]any{"records": records}, nil
 }

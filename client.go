@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -28,6 +29,28 @@ func NewClient(apiKey string, endpoints []string, timeout time.Duration) *Client
 		feeds:       &FeedClient{transport: transport},
 		stateStores: &StateStoresClient{transport: transport},
 	}
+}
+
+func NewClientWithTLSCAPEM(apiKey string, endpoints []string, timeout time.Duration, caPEM []byte) (*Client, error) {
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	if caPEM == nil {
+		caPEM = []byte{}
+	}
+	tr, err := newTransportWithTLSCAPEM(endpoints, apiKey, timeout, caPEM)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{transport: tr, feeds: &FeedClient{transport: tr}, stateStores: &StateStoresClient{transport: tr}}, nil
+}
+
+func NewClientWithTLSCACertPath(apiKey string, endpoints []string, timeout time.Duration, caCertPath string) (*Client, error) {
+	pem, err := os.ReadFile(caCertPath)
+	if err != nil {
+		return nil, fmt.Errorf("read TLS CA certificate %q: %w", caCertPath, err)
+	}
+	return NewClientWithTLSCAPEM(apiKey, endpoints, timeout, pem)
 }
 
 // Writer binds a named-Writer session at sessionEpoch (from WCL

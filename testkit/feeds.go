@@ -1,9 +1,14 @@
 package testkit
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"github.com/osodevops/whitewater-go"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -173,6 +178,10 @@ func (r *Riverbed) writerAppend(w http.ResponseWriter, body map[string]any) {
 // commits independently under its own request_id; the first refusal
 // fails the request.
 func (r *Riverbed) writerAppendBatch(w http.ResponseWriter, body map[string]any) {
+	r.writerAppendBatchWithFormat(w, body, false)
+}
+
+func (r *Riverbed) writerAppendBatchWithFormat(w http.ResponseWriter, body map[string]any, wantsBinary bool) {
 	records, _ := body["records"].([]any)
 	if len(records) == 0 {
 		refused(w, "append-batch carries no records")
@@ -207,9 +216,52 @@ func (r *Riverbed) writerAppendBatch(w http.ResponseWriter, body map[string]any)
 		}
 		outcomes = append(outcomes, appendResultBody(reply))
 	}
+	epoch := r.routeEpoch
+	if epoch == 0 {
+		epoch = 1
+	}
+	fb := map[string]any{}
+	for k, v := range writerFeedback {
+		fb[k] = v
+	}
+	fb["route_epoch"] = epoch
+	if wantsBinary {
+		var buf []byte
+		buf = append(buf, "FSB1"...)
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(outcomes)))
+		buf = binary.BigEndian.AppendUint32(buf, uint32(int64Of(fb["recommended_batch_count"])))
+		buf = binary.BigEndian.AppendUint32(buf, uint32(int64Of(fb["recommended_batch_bytes"])))
+		buf = binary.BigEndian.AppendUint64(buf, math.Float64bits(0))
+		buf = binary.BigEndian.AppendUint64(buf, uint64(int64Of(fb["retry_after_ms"])))
+		buf = binary.BigEndian.AppendUint64(buf, uint64(int64Of(fb["max_frame_bytes"])))
+		buf = append(buf, 0)
+		for _, o := range outcomes {
+			m := o.(map[string]any)
+			idHex := strings.ReplaceAll(strOf(m, "message_id"), "-", "")
+			idBytes, _ := hex.DecodeString(idHex)
+			if len(idBytes) != 16 {
+				idBytes = make([]byte, 16)
+			}
+			buf = append(buf, idBytes...)
+			if b, _ := m["deduplicated"].(bool); b {
+				buf = append(buf, 1)
+			} else {
+				buf = append(buf, 0)
+			}
+			buf = append(buf, 0)
+			cur := []byte(strOf(m, "cursor"))
+			buf = binary.BigEndian.AppendUint16(buf, uint16(len(cur)))
+			buf = append(buf, cur...)
+		}
+		w.Header().Set("Content-Type", whitewater.FramesMediaType)
+		w.Header().Set("X-Whitewater-Route-Epoch", strconv.FormatUint(epoch, 10))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"results":  outcomes,
-		"feedback": writerFeedback,
+		"feedback": fb,
 	})
 }
 

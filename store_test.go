@@ -27,7 +27,12 @@ func (s *storeStub) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]any
-		_ = json.Unmarshal(raw, &body)
+		if r.Header.Get("Content-Type") == FramesMediaType {
+			decoded, _ := DecodeAppendFramePageToMap(raw)
+			body = decoded
+		} else {
+			_ = json.Unmarshal(raw, &body)
+		}
 		s.mu.Lock()
 		s.calls = append(s.calls, r.URL.Path)
 		s.bodies = append(s.bodies, body)
